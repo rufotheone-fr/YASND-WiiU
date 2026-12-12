@@ -43,6 +43,7 @@
 
 
 static void option_dumpNand(void);
+static void option_dumpMlcOnly(void);
 static void option_SetColdbootTitle(void);
 static void option_DumpSyslogs(void);
 static void option_DumpOtpAndSeeprom(void);
@@ -65,27 +66,11 @@ extern uint64_t currentColdbootTitle;
 int fsaHandle = -1;
 
 static const Menu mainMenuOptions[] = {
-    {"Dump SLC + MLC",              {.callback = option_dumpNand}},
-    {"Dump SLC + Clone MLC",        {.callback = option_dumpSlcCloneMlc}},
-    {"Clone MLC",                   {.callback = option_cloneMlc}},
-    {"Check MLC",                   {.callback = option_checkMLC}},
-    {"Check SLC",                   {.callback = option_checkSLC}},
-    {"Set Initinal Launch",         {.callback = option_SetInitialLaunch}},
-    {"Flash boot1.img to slcmpt",   {.callback = option_flashBoot1}},
-    //{"Format MLC (Brick Mii)",      {.callback = option_formatMlc}},
-    {"Set Coldboot Title",          {.callback = option_SetColdbootTitle}},
-    {"Dump Syslogs",                {.callback = option_DumpSyslogs}},
-    {"Dump OTP + SEEPROM",          {.callback = option_DumpOtpAndSeeprom}},
-    {"Start wupserver",             {.callback = option_StartWupserver}},
-    {"Load Network Configuration",  {.callback = option_LoadNetConf}},
-    {"Pair Gamepad",                {.callback = option_PairDRC}},
-    {"Install WUP",                 {.callback = option_InstallWUP}},
-    {"Edit Parental Controls",      {.callback = option_EditParental}},
-    {"Debug System Region",         {.callback = option_DebugSystemRegion}},
-    {"System Information",          {.callback = option_SystemInformation}},
-    {"Submit System Data",          {.callback = option_SubmitSystemData}},
-    {"Load BOOT1 payload",          {.callback = option_LoadBoot1Payload}},
-    {"Shutdown",                    {.callback = option_Shutdown}},
+    {"Dump MLC only",       {.callback = option_dumpMlcOnly}},
+    {"Dump Syslogs",        {.callback = option_DumpSyslogs}},
+    {"Dump OTP + SEEPROM",  {.callback = option_DumpOtpAndSeeprom}},
+    {"System Information",  {.callback = option_SystemInformation}},
+    {"Shutdown",            {.callback = option_Shutdown}},
 };
 
 /**
@@ -246,11 +231,163 @@ void waitButtonInput(void)
     }
 }
 
+static void dump_shutdown_only(void)
+{
+    while (1) {
+        gfx_set_font_color(COLOR_PRIMARY);
+
+        gfx_print(
+            20, 240, GfxPrintFlag_ClearBG,
+            "Press POWER or EJECT to shut down."
+        );
+
+        uint8_t flag = 0;
+
+        do {
+            SMC_ReadSystemEventFlag(&flag);
+            usleep(10000);
+        } while (flag & (
+            SYSTEM_EVENT_FLAG_POWER_BUTTON |
+            SYSTEM_EVENT_FLAG_EJECT_BUTTON
+        ));
+
+        waitButtonInput();
+
+        if (fsaHandle >= 0) {
+            int res = FSA_FlushVolume(
+                fsaHandle, "/vol/storage_recovsd"
+            );
+
+            if (res != 0) {
+                gfx_set_font_color(COLOR_ERROR);
+                gfx_printf(
+                    20, 270, GfxPrintFlag_ClearBG,
+                    "SD flush failed: %08X - retry", res
+                );
+                SMC_SetNotificationLED(NOTIF_LED_RED);
+                continue;
+            }
+
+            res = FSA_Unmount(
+                fsaHandle, "/vol/storage_recovsd", 2
+            );
+
+            if (res != 0) {
+                gfx_set_font_color(COLOR_ERROR);
+                gfx_printf(
+                    20, 270, GfxPrintFlag_ClearBG,
+                    "SD unmount failed: %08X - retry", res
+                );
+                SMC_SetNotificationLED(NOTIF_LED_RED);
+                continue;
+            }
+
+            IOS_Close(fsaHandle);
+            fsaHandle = -1;
+        }
+
+        IOS_Shutdown(0);
+
+        // Never return to the main menu.
+        while (1)
+            usleep(100000);
+    }
+}
+
+static void option_dumpMlcOnly(void){
+    static const Menu confirmOptions[] = {
+        {"Cancel - Return to main menu", {.tid = 0}},
+        {"Start MLC dump",              {.tid = 0}},
+    };
+
+    gfx_clear(COLOR_BACKGROUND);
+    drawTopBar("Confirm MLC dump");
+
+    gfx_set_font_color(COLOR_PRIMARY);
+
+    gfx_print(
+        20, 40, 0,
+        "Backup internal MLC to SD card."
+    );
+
+    gfx_print(
+        20, 65, 0,
+        "Do not remove SD or disconnect power!"
+    );
+
+    // Consume the button event used to enter this screen.
+    uint8_t flag = 0;
+
+    do {
+        SMC_ReadSystemEventFlag(&flag);
+        usleep(10000);
+    } while (flag & (
+        SYSTEM_EVENT_FLAG_POWER_BUTTON |
+        SYSTEM_EVENT_FLAG_EJECT_BUTTON
+    ));
+
+    int selected = drawMenu(
+        "Confirm MLC dump",
+        confirmOptions,
+        sizeof(confirmOptions) / sizeof(confirmOptions[0]),
+        0,
+        MenuFlag_NoClearScreen,
+        20,
+        110
+    );
+
+    if (selected != 1)
+        return;
+
+    gfx_clear(COLOR_BACKGROUND);
+    drawTopBar("RuFo NAND Dumper - MLC only");
+
+    int res = dump_mlc_only(fsaHandle);
+
+    gfx_set_font_color(
+        res == 0 ? COLOR_SUCCESS : COLOR_ERROR
+    );
+
+    gfx_print(
+        20, 180, GfxPrintFlag_ClearBG,
+        res == 0
+            ? "MLC DUMP FINISHED - VERIFY FILES"
+            : "MLC DUMP FAILED - DO NOT RESTORE"
+    );
+
+    gfx_print(
+        20, 200, GfxPrintFlag_ClearBG,
+        "Power off before removing SD card."
+    );
+
+    SMC_SetNotificationLED(
+        res == 0 ? NOTIF_LED_BLUE : NOTIF_LED_RED
+    );
+
+    dump_shutdown_only();
+}
+
 static void option_dumpNand(void){
     gfx_clear(COLOR_BACKGROUND);
     drawTopBar("Dumping NAND...");
-    dump_nand_complete(fsaHandle);
-    FSA_FlushVolume(fsaHandle, "/vol/storage_recovsd");
+
+    int res = dump_nand_complete(fsaHandle);
+
+    gfx_set_font_color(
+        res == 0 ? COLOR_SUCCESS : COLOR_ERROR
+    );
+
+    gfx_print(
+        20, 220, GfxPrintFlag_ClearBG,
+        res == 0
+            ? "NAND DUMP FINISHED - VERIFY FILES"
+            : "NAND DUMP FAILED - DO NOT RESTORE"
+    );
+
+    SMC_SetNotificationLED(
+        res == 0 ? NOTIF_LED_BLUE : NOTIF_LED_RED
+    );
+
     waitButtonInput();
 }
 
@@ -1363,7 +1500,7 @@ int menuThread(void* arg)
 
     int selected = 0;
     while (1) {
-        selected = drawMenu("Wii U Recovery Menu v" VERSION_STRING " by GaryOderNichts",
+        selected = drawMenu("RuFo NAND Dumper v0.01-alpha - based on Recovery Menu",
             mainMenuOptions, ARRAY_SIZE(mainMenuOptions), selected,
             MenuFlag_ShowGitHubLink, 16, 16+8+2+8);
         if (selected >= 0 && selected < ARRAY_SIZE(mainMenuOptions)) {

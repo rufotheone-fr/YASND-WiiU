@@ -36,7 +36,7 @@ MDBlkDrv* MDGetBlkDrv(int index)
 int MDGetCID(int deviceId, uint32_t* cid)
 {
     int idx = deviceId - 0x42;
-    if (idx >= 8 || !devicePointers[idx]) {
+    if (idx < 0 || idx >= 8 || !devicePointers[idx]) {
         return -1;
     }
 
@@ -51,7 +51,7 @@ int MDGetCID(int deviceId, uint32_t* cid)
 int MDGetCSD(int deviceId, uint32_t* csd)
 {
     int idx = deviceId - 0x42;
-    if (idx >= 8 || !devicePointers[idx]) {
+    if (idx < 0 || idx >= 8 || !devicePointers[idx]) {
         return -1;
     }
 
