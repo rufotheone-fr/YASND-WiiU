@@ -6,7 +6,7 @@
 static void* allocIoBuf(uint32_t size)
 {
     void* ptr = IOS_HeapAlloc(CROSS_PROCESS_HEAP_ID, size);
-    memset(ptr, 0, size);
+    if (ptr) memset(ptr, 0, size);
     return ptr;
 }
 
@@ -18,6 +18,7 @@ static void freeIoBuf(void* ptr)
 int MCP_GetSysProdSettings(int handle, MCPSysProdSettings* out_sysProdSettings)
 {
     uint8_t* buf = allocIoBuf(sizeof(IOSVec_t) + sizeof(*out_sysProdSettings));
+    if (!buf) return -1;
 
     IOSVec_t* vecs = (IOSVec_t*)buf;
     vecs[0].ptr = buf + sizeof(IOSVec_t);

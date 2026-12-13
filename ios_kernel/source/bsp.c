@@ -5,7 +5,7 @@ static void* allocIobuf()
 {
     void* ptr = IOS_HeapAlloc(CROSS_PROCESS_HEAP_ID, 0x260);
 
-    memset(ptr, 0, 0x260);
+    if (ptr) memset(ptr, 0, 0x260);
 
     return ptr;
 }
@@ -23,6 +23,11 @@ int bspWrite(const char* entity, uint32_t instance, const char* attribute, uint3
     }
 
     uint32_t* buf = (uint32_t*) allocIobuf();
+    if (!buf) {
+        IOS_Close(handle);
+        return -1;
+    }
+
     strncpy((char*) buf, entity, 0x20);
     buf[8] = instance;
     strncpy((char*) (buf + 9), attribute, 0x20);
