@@ -447,67 +447,203 @@ void printf_error(int index, const char *format, ...)
     print_error(index, buffer);
 }
 
+static int otp_name_equal(const char *a, const char *b);
+
+static int syslog_check_destination(int fd, const char *name)
+{
+    int dir = -1;
+    int result = -1;
+    int res;
+    FSDirectoryEntry entry;
+
+    if (FSA_OpenDir(
+            fd, "/vol/storage_recovsd/logs", &dir) != 0)
+        return -1;
+
+    while ((res = FSA_ReadDir(fd, dir, &entry)) >= 0) {
+        if (strnlen(entry.name, sizeof(entry.name)) >=
+            sizeof(entry.name))
+            goto cleanup;
+
+        if (otp_name_equal(entry.name, name)) {
+            result = 1;
+            goto cleanup;
+        }
+    }
+
+    if (res == END_OF_DIR)
+        result = 0;
+
+cleanup:
+    if (FSA_CloseDir(fd, dir) != 0)
+        result = -1;
+
+    return result;
+}
+
+static int syslog_valid_name(const char *name, uint32_t capacity)
+{
+    uint32_t length = strnlen(name, capacity);
+
+    if (length == 0 || length >= capacity)
+        return 0;
+
+    if (name[0] == '.' &&
+        (length == 1 || (length == 2 && name[1] == '.')))
+        return 0;
+
+    if (name[length - 1] == '.' ||
+        name[length - 1] == ' ')
+        return 0;
+
+    for (uint32_t i = 0; i < length; i++) {
+        unsigned char c = name[i];
+
+        if (c < 32 || c >= 127 ||
+            c == '/' || c == '\\' || c == ':' ||
+            c == '*' || c == '?' || c == '"' ||
+            c == '<' || c == '>' || c == '|')
+            return 0;
+    }
+
+    return 1;
+}
+
 static void option_DumpSyslogs(void)
 {
     gfx_clear(COLOR_BACKGROUND);
-
     drawTopBar("Dumping Syslogs...");
 
-    uint32_t index = 16 + 8 + 2 + 8;
-    gfx_print(16, index, 0, "Creating 'logs' directory...");
-    index += CHAR_SIZE_DRC_Y + 4;
-
-    int res = FSA_MakeDir(fsaHandle, "/vol/storage_recovsd/logs", 0x600);
-    if ((res < 0) && !(res == -0x30016)) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to create directory: %x", res);
-        waitButtonInput();
-        return;
-    }
-
-    gfx_print(16, index, 0, "Opening system 'logs' directory...");
-    index += CHAR_SIZE_DRC_Y + 4;
-
-    int dir_handle;
-    res = FSA_OpenDir(fsaHandle, "/vol/system/logs", &dir_handle);
-    if (res < 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to open system logs: %x", res);
-        waitButtonInput();
-        return;
-    }
+    int index = 34;
+    int dir_handle = -1;
+    int created = 0;
+    uint32_t copied = 0;
+    const char *error = NULL;
 
     char src_path[500];
     char dst_path[500];
     FSDirectoryEntry dir_entry;
-    while (FSA_ReadDir(fsaHandle, dir_handle, &dir_entry) >= 0) {
-        if (dir_entry.stat.flags & DIR_ENTRY_IS_DIRECTORY) {
-            continue;
-        }
 
-        gfx_printf(16, index, GfxPrintFlag_ClearBG, "Copying %s...", dir_entry.name);
+    gfx_print(16, index, 0, "Opening system logs...");
 
-        snprintf(src_path, sizeof(src_path), "/vol/system/logs/" "%s", dir_entry.name);
-        snprintf(dst_path, sizeof(dst_path), "/vol/storage_recovsd/logs/" "%s", dir_entry.name);
-
-        res = copy_file(fsaHandle, src_path, dst_path);
-        if (res < 0) {
-            index += CHAR_SIZE_DRC_Y + 4;
-            gfx_set_font_color(COLOR_ERROR);
-            gfx_printf(16, index, GfxPrintFlag_ClearBG, "Failed to copy %s: %x", dir_entry.name, res);
-            waitButtonInput();
-
-            FSA_CloseDir(fsaHandle, dir_handle);
-            return;
-        }
+    if (FSA_OpenDir(
+            fsaHandle, "/vol/system/logs", &dir_handle
+        ) != 0) {
+        error = "Cannot open system logs!";
+        goto cleanup;
     }
 
-    index += CHAR_SIZE_DRC_Y + 4;
-    gfx_set_font_color(COLOR_SUCCESS);
-    gfx_print(16, index, 0, "Done!");
-    waitButtonInput();
+    int res = FSA_MakeDir(
+        fsaHandle, "/vol/storage_recovsd/logs", 0x600
+    );
 
-    FSA_CloseDir(fsaHandle, dir_handle);
+    if (res != 0) {
+        error = res == -0x30016
+              ? "Logs directory already exists!"
+              : "Cannot create logs directory!";
+        goto cleanup;
+    }
+
+    created = 1;
+    index += 24;
+
+    while ((res = FSA_ReadDir(
+                fsaHandle, dir_handle, &dir_entry
+            )) >= 0) {
+
+        if (dir_entry.stat.flags &
+            (DIR_ENTRY_IS_DIRECTORY | DIR_ENTRY_IS_LINK))
+            continue;
+
+        if (!syslog_valid_name(
+                dir_entry.name, sizeof(dir_entry.name))) {
+            error = "Invalid log filename!";
+            goto cleanup;
+        }
+
+        int src_length = snprintf(
+            src_path, sizeof(src_path),
+            "/vol/system/logs/%s", dir_entry.name
+        );
+
+        int dst_length = snprintf(
+            dst_path, sizeof(dst_path),
+            "/vol/storage_recovsd/logs/%s", dir_entry.name
+        );
+
+        if (src_length <= 0 ||
+            (unsigned int)src_length >= sizeof(src_path) ||
+            dst_length <= 0 ||
+            (unsigned int)dst_length >= sizeof(dst_path)) {
+            error = "Log file path too long!";
+            goto cleanup;
+        }
+
+        int check = syslog_check_destination(
+            fsaHandle, dir_entry.name
+        );
+
+        if (check != 0) {
+            error = check == 1
+                  ? "Log filename collision!"
+                  : "Cannot verify destination directory!";
+            goto cleanup;
+        }
+
+        char display_name[61];
+        strncpy(display_name, dir_entry.name, 60);
+        display_name[60] = '\0';
+
+        gfx_printf(
+            16, index, GfxPrintFlag_ClearBG,
+            "Copying %s...", display_name
+        );
+
+        if (copy_file(fsaHandle, src_path, dst_path) != 0) {
+            error = "Log file copy failed!";
+            goto cleanup;
+        }
+
+        copied++;
+    }
+
+    if (res != END_OF_DIR)
+        error = "System logs directory read failed!";
+
+cleanup:
+    if (dir_handle >= 0 &&
+        FSA_CloseDir(fsaHandle, dir_handle) != 0 &&
+        !error)
+        error = "Directory closure failed!";
+
+    if (created &&
+        FSA_FlushVolume(fsaHandle, "/vol/storage_recovsd") != 0 &&
+        !error)
+        error = "SD volume synchronization failed!";
+
+    index += 24;
+
+    if (error) {
+        gfx_set_font_color(COLOR_ERROR);
+        gfx_print(16, index, 0, error);
+
+        if (created) {
+            gfx_print(16, index + 24, 0,
+                      "Backup incomplete or unverified!");
+        }
+
+        gfx_print(16, index + 48, 0,
+                  "Move existing logs before retrying.");
+    } else {
+        gfx_set_font_color(COLOR_SUCCESS);
+        gfx_print(16, index, 0, "Syslogs backup completed!");
+        gfx_printf(16, index + 24, 0,
+                   "Files copied: %u", (unsigned int)copied);
+        gfx_print(16, index + 48, 0,
+                  "Files synchronized.");
+    }
+
+    waitButtonInput();
 }
 
 static int otp_name_equal(const char *a, const char *b)

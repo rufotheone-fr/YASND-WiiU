@@ -48,37 +48,84 @@ int resetPPC(void)
 
 int copy_file(int fsaFd, const char* src, const char* dst)
 {
-    int readHandle;
-    int res = FSA_OpenFile(fsaFd, src, "r", &readHandle);
-    if (res < 0) {
-        return res;
-    }
+    int readHandle = -1;
+    int writeHandle = -1;
+    int result = -1;
+    FSStat srcStat;
+    FSStat dstStat;
+    uint32_t copied = 0;
+    void *dataBuffer = NULL;
 
-    int writeHandle;
-    res = FSA_OpenFile(fsaFd, dst, "w", &writeHandle);
-    if (res < 0) {
-        FSA_CloseFile(fsaFd, readHandle);
-        return res;
-    }
-
-    void* dataBuffer = IOS_HeapAllocAligned(CROSS_PROCESS_HEAP_ID, COPY_BUFFER_SIZE, 0x40);
-    if (!dataBuffer) {
-        FSA_CloseFile(fsaFd, readHandle);
-        FSA_CloseFile(fsaFd, writeHandle);
+    if (fsaFd < 0 || !src || !dst)
         return -1;
+
+    if (FSA_OpenFile(fsaFd, src, "r", &readHandle) != 0)
+        goto cleanup;
+
+    if (FSA_StatFile(fsaFd, readHandle, &srcStat) != 0)
+        goto cleanup;
+
+    if (srcStat.flags &
+        (DIR_ENTRY_IS_DIRECTORY | DIR_ENTRY_IS_LINK))
+        goto cleanup;
+
+    dataBuffer = IOS_HeapAllocAligned(
+        CROSS_PROCESS_HEAP_ID, COPY_BUFFER_SIZE, 0x40
+    );
+
+    if (!dataBuffer)
+        goto cleanup;
+
+    if (FSA_OpenFile(fsaFd, dst, "w", &writeHandle) != 0)
+        goto cleanup;
+
+    while (copied < srcStat.size) {
+        uint32_t remaining = srcStat.size - copied;
+        uint32_t requested = remaining < COPY_BUFFER_SIZE
+                           ? remaining : COPY_BUFFER_SIZE;
+
+        int bytes = FSA_ReadFile(
+            fsaFd, dataBuffer, 1, requested, readHandle, 0
+        );
+
+        if (bytes <= 0 || (uint32_t)bytes > requested)
+            goto cleanup;
+
+        if (FSA_WriteFile(
+                fsaFd, dataBuffer, 1, bytes, writeHandle, 0
+            ) != bytes)
+            goto cleanup;
+
+        copied += (uint32_t)bytes;
     }
 
-    while ((res = FSA_ReadFile(fsaFd, dataBuffer, 1, COPY_BUFFER_SIZE, readHandle, 0)) > 0) {
-        if ((res = FSA_WriteFile(fsaFd, dataBuffer, 1, res, writeHandle, 0)) < 0) {
-            break;
-        }
-    }
+    if (FSA_ReadFile(
+            fsaFd, dataBuffer, 1, 1, readHandle, 0
+        ) != 0)
+        goto cleanup;
 
-    IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-    FSA_CloseFile(fsaFd, writeHandle);
-    FSA_CloseFile(fsaFd, readHandle);
+    if (FSA_FlushFile(fsaFd, writeHandle) != 0)
+        goto cleanup;
 
-    return (res > 0) ? 0 : res;
+    if (FSA_StatFile(fsaFd, writeHandle, &dstStat) != 0 ||
+        dstStat.size != srcStat.size)
+        goto cleanup;
+
+    result = 0;
+
+cleanup:
+    if (writeHandle >= 0 &&
+        FSA_CloseFile(fsaFd, writeHandle) != 0)
+        result = -1;
+
+    if (readHandle >= 0 &&
+        FSA_CloseFile(fsaFd, readHandle) != 0)
+        result = -1;
+
+    if (dataBuffer)
+        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
+
+    return result;
 }
 
 int GFX_SubsystemInit(uint8_t unk)
