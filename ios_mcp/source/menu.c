@@ -130,38 +130,36 @@ static void drawMenuItem(const Menu* menuItem, int selected, uint32_t flags, uin
     (SYSTEM_EVENT_FLAG_POWER_BUTTON | \
      SYSTEM_EVENT_FLAG_EJECT_BUTTON)
 
-static uint8_t read_valid_buttons(void)
+static uint8_t wait_new_button_press(void)
 {
+    int armed = 0;
+
     while (1) {
         uint8_t flag = 0;
         int res = SMC_ReadSystemEventFlag(&flag);
 
         usleep(10000);
 
-        if (res == 0)
-            return flag & YASND_BUTTON_MASK;
-    }
-}
+        if (res != 0) {
+            armed = 0;
+            continue;
+        }
 
-static void wait_buttons_released(void)
-{
-    while (read_valid_buttons() != 0) {
-    }
-}
+        flag &= YASND_BUTTON_MASK;
 
-static void wait_new_button_press(void)
-{
-    wait_buttons_released();
+        if (flag == 0) {
+            armed = 1;
+            continue;
+        }
 
-    while (1) {
-        uint8_t flag = read_valid_buttons();
+        if (flag != SYSTEM_EVENT_FLAG_POWER_BUTTON &&
+            flag != SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
+            armed = 0;
+            continue;
+        }
 
-        if (flag == SYSTEM_EVENT_FLAG_POWER_BUTTON ||
-            flag == SYSTEM_EVENT_FLAG_EJECT_BUTTON)
-            return;
-
-        if (flag != 0)
-            wait_buttons_released();
+        if (armed)
+            return flag;
     }
 }
 
@@ -193,34 +191,7 @@ int drawMenu(const char* title, const Menu* menu, size_t count,
         gfx_print(xpos, ypos, GfxPrintFlag_Underline, "https://github.com/GaryOderNichts/recovery_menu");
     }
 
-    wait_buttons_released();
-
-    uint8_t cur_flag = 0;
     while (1) {
-        uint8_t flag = read_valid_buttons();
-
-        if (flag != 0 &&
-            flag != SYSTEM_EVENT_FLAG_POWER_BUTTON &&
-            flag != SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
-            wait_buttons_released();
-            cur_flag = 0;
-            continue;
-        }
-
-        if (cur_flag == 0 && flag != 0) {
-            if (flag & SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
-                prev_selected = selected;
-                selected++;
-                if (selected == count)
-                    selected = 0;
-                redraw = 1;
-            } else if (flag & SYSTEM_EVENT_FLAG_POWER_BUTTON) {
-                return selected;
-            }
-        }
-
-        cur_flag = flag;
-
         if (redraw) {
             if (prev_selected != selected) {
                 // Redraw the previously selected menu item.
@@ -237,6 +208,21 @@ int drawMenu(const char* title, const Menu* menu, size_t count,
             gfx_set_font_color(COLOR_PRIMARY);
             drawBars(title);
             redraw = 0;
+        }
+
+        uint8_t flag = wait_new_button_press();
+
+        if (flag == SYSTEM_EVENT_FLAG_POWER_BUTTON)
+            return selected;
+
+        if (flag == SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
+            prev_selected = selected;
+            selected++;
+
+            if (selected == count)
+                selected = 0;
+
+            redraw = 1;
         }
     }
 }
