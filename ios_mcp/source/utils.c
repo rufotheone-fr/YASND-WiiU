@@ -18,7 +18,7 @@ void kernWrite32(uint32_t address, uint32_t value)
 
 int EEPROM_Read(uint16_t offset, uint16_t num, uint16_t* buf)
 {
-    if (offset + num > 0x100) {
+    if (!buf || offset + num > 0x100) {
         return -0x1d;
     }
 

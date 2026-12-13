@@ -510,16 +510,139 @@ static void option_DumpSyslogs(void)
     FSA_CloseDir(fsaHandle, dir_handle);
 }
 
+static int otp_name_equal(const char *a, const char *b)
+{
+    while (*a && *b) {
+        unsigned char ca = *a++;
+        unsigned char cb = *b++;
+
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 'a' - 'A';
+
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 'a' - 'A';
+
+        if (ca != cb)
+            return 0;
+    }
+
+    return *a == *b;
+}
+
+static int otp_check_existing_files(int fd)
+{
+    int dir = -1;
+    FSDirectoryEntry entry;
+    int result = -1;
+
+    if (FSA_OpenDir(fd, "/vol/storage_recovsd", &dir) != 0)
+        return -1;
+
+    int res;
+
+    while ((res = FSA_ReadDir(fd, dir, &entry)) >= 0) {
+        entry.name[sizeof(entry.name) - 1] = '\0';
+
+        if (otp_name_equal(entry.name, "otp.bin") ||
+            otp_name_equal(entry.name, "seeprom.bin")) {
+            result = 1;
+            goto cleanup;
+        }
+    }
+
+    if (res == END_OF_DIR)
+        result = 0;
+
+cleanup:
+    if (FSA_CloseDir(fd, dir) != 0)
+        result = -1;
+
+    return result;
+}
+
+static int otp_write_verified(
+    int fd, const char *path, void *data, uint32_t size
+) {
+    int file = -1;
+    FSStat stat;
+    int result = 0;
+
+    if (!data || size == 0 || size > 0x400)
+        return -1;
+
+    if (FSA_OpenFile(fd, path, "w", &file) != 0)
+        return -1;
+
+    if (FSA_WriteFile(fd, data, 1, size, file, 0) != (int)size)
+        result = -1;
+
+    if (FSA_FlushFile(fd, file) != 0)
+        result = -1;
+
+    if (FSA_StatFile(fd, file, &stat) != 0 ||
+        stat.size != size)
+        result = -1;
+
+    if (FSA_CloseFile(fd, file) != 0)
+        result = -1;
+
+    if (result != 0)
+        return -1;
+
+    void *verify = IOS_HeapAllocAligned(
+        CROSS_PROCESS_HEAP_ID, size, 0x40
+    );
+
+    if (!verify)
+        return -1;
+
+    file = -1;
+
+    if (FSA_OpenFile(fd, path, "r", &file) != 0) {
+        result = -1;
+    } else {
+        if (FSA_ReadFile(fd, verify, 1, size, file, 0) != (int)size ||
+            memcmp(data, verify, size) != 0)
+            result = -1;
+
+        if (FSA_CloseFile(fd, file) != 0)
+            result = -1;
+    }
+
+    memset(verify, 0, size);
+    IOS_HeapFree(CROSS_PROCESS_HEAP_ID, verify);
+
+    return result;
+}
+
 static void option_DumpOtpAndSeeprom(void)
 {
     gfx_clear(COLOR_BACKGROUND);
     drawTopBar("Dumping OTP + SEEPROM...");
 
-    uint32_t index = 16 + 8 + 2 + 8;
-    gfx_print(16, index, 0, "Creating otp.bin...");
-    index += CHAR_SIZE_DRC_Y + 4;
+    int index = 34;
+    int check = otp_check_existing_files(fsaHandle);
 
-    void* dataBuffer = IOS_HeapAllocAligned(CROSS_PROCESS_HEAP_ID, 0x400, 0x40);
+    if (check != 0) {
+        gfx_set_font_color(COLOR_ERROR);
+
+        if (check == 1) {
+            gfx_print(16, index, 0, "Existing backup detected!");
+            gfx_print(16, index + 20, 0,
+                      "Move otp.bin and seeprom.bin first.");
+        } else {
+            gfx_print(16, index, 0,
+                      "Cannot verify SD directory!");
+        }
+
+        waitButtonInput();
+        return;
+    }
+
+    uint8_t *dataBuffer = IOS_HeapAllocAligned(
+        CROSS_PROCESS_HEAP_ID, 0x600, 0x40
+    );
+
     if (!dataBuffer) {
         gfx_set_font_color(COLOR_ERROR);
         gfx_print(16, index, 0, "Out of memory!");
@@ -527,95 +650,64 @@ static void option_DumpOtpAndSeeprom(void)
         return;
     }
 
-    int otpHandle;
-    int res = FSA_OpenFile(fsaHandle, "/vol/storage_recovsd/otp.bin", "w", &otpHandle);
-    if (res < 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to create otp.bin: %x", res);
-        waitButtonInput();
+    memset(dataBuffer, 0, 0x600);
 
+    gfx_print(16, index, 0, "Reading OTP and SEEPROM...");
+    index += 24;
+
+    if (read_otp_seeprom(dataBuffer, index) != 0) {
+        memset(dataBuffer, 0, 0x600);
         IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
         return;
     }
 
-    gfx_print(16, index, 0, "Reading OTP...");
-    index += CHAR_SIZE_DRC_Y + 4;
+    const char *error = NULL;
 
-    res = IOS_ReadOTP(0, dataBuffer, 0x400);
-    if (res < 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to read OTP: %x", res);
-        waitButtonInput();
+    gfx_print(16, index, 0, "Writing and verifying otp.bin...");
+    index += 24;
 
-        FSA_CloseFile(fsaHandle, otpHandle);
-        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-        return;
+    if (otp_write_verified(
+            fsaHandle, "/vol/storage_recovsd/otp.bin",
+            dataBuffer, 0x400) != 0) {
+        error = "OTP backup failed!";
+        goto cleanup;
     }
 
-    gfx_print(16, index, 0, "Writing otp.bin...");
-    index += CHAR_SIZE_DRC_Y + 4;
+    gfx_print(16, index, 0, "Writing and verifying seeprom.bin...");
+    index += 24;
 
-    res = FSA_WriteFile(fsaHandle, dataBuffer, 1, 0x400, otpHandle, 0);
-    if (res != 0x400) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to write otp.bin: %x", res);
-        waitButtonInput();
-
-        FSA_CloseFile(fsaHandle, otpHandle);
-        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-        return;
+    if (otp_write_verified(
+            fsaHandle, "/vol/storage_recovsd/seeprom.bin",
+            dataBuffer + 0x400, 0x200) != 0) {
+        error = "SEEPROM backup failed!";
+        goto cleanup;
     }
 
-    FSA_CloseFile(fsaHandle, otpHandle);
+cleanup:
+    if (FSA_FlushVolume(fsaHandle, "/vol/storage_recovsd") != 0 &&
+        !error)
+        error = "SD volume synchronization failed!";
 
-    gfx_print(16, index, 0, "Creating seeprom.bin...");
-    index += CHAR_SIZE_DRC_Y + 4;
-
-    int seepromHandle;
-    res = FSA_OpenFile(fsaHandle, "/vol/storage_recovsd/seeprom.bin", "w", &seepromHandle);
-    if (res < 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to create seeprom.bin: %x", res);
-        waitButtonInput();
-
-        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-        return;
-    }
-
-    gfx_print(16, index, 0, "Reading SEEPROM...");
-    index += CHAR_SIZE_DRC_Y + 4;
-
-    res = EEPROM_Read(0, 0x100, (uint16_t*) dataBuffer);
-    if (res < 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to read EEPROM: %x", res);
-        waitButtonInput();
-
-        FSA_CloseFile(fsaHandle, seepromHandle);
-        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-        return;
-    }
-
-    gfx_print(16, index, 0, "Writing seeprom.bin...");
-    index += CHAR_SIZE_DRC_Y + 4;
-
-    res = FSA_WriteFile(fsaHandle, dataBuffer, 1, 0x200, seepromHandle, 0);
-    if (res != 0x200) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(16, index, 0, "Failed to write seeprom.bin: %x", res);
-        waitButtonInput();
-
-        FSA_CloseFile(fsaHandle, seepromHandle);
-        IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
-        return;
-    }
-
-    gfx_set_font_color(COLOR_SUCCESS);
-    gfx_print(16, index, 0, "Done!");
-    waitButtonInput();
-
-    FSA_CloseFile(fsaHandle, seepromHandle);
+    memset(dataBuffer, 0, 0x600);
     IOS_HeapFree(CROSS_PROCESS_HEAP_ID, dataBuffer);
+
+    if (error) {
+        gfx_set_font_color(COLOR_ERROR);
+        gfx_print(16, index, 0, error);
+        gfx_print(16, index + 24, 0,
+                  "Backup incomplete or unverified!");
+        gfx_print(16, index + 48, 0,
+                  "Move output files before retrying.");
+    } else {
+        gfx_set_font_color(COLOR_SUCCESS);
+        gfx_print(16, index, 0, "Backup completed successfully!");
+        gfx_print(16, index + 24, 0,
+                  "OTP: 1024 bytes - SEEPROM: 512 bytes");
+        gfx_print(16, index + 48, 0,
+                  "Files verified and synchronized.");
+    }
+
+    waitButtonInput();
 }
 
 /**
@@ -662,6 +754,9 @@ int getRegionInfo(int* productArea_id, int* gameRegion)
  */
 int read_otp_seeprom(void *buf, int index)
 {
+    if (!buf)
+        return -1;
+
     uint8_t* const otp = (uint8_t*)buf;
     uint16_t* const seeprom = (uint16_t*)buf + 0x200;
 
