@@ -20,6 +20,9 @@ int yasnd_dump_progress_begin(
 
     ctx->total_bytes = total_bytes;
     ctx->last_refresh_ms = 0;
+    ctx->last_written_bytes = 0;
+    ctx->last_fallback_blocks = 0;
+    ctx->last_unreadable_sectors = 0;
     ctx->state = YASND_UI_RUNNING;
 
     yasnd_clock_init(
@@ -42,7 +45,13 @@ int yasnd_dump_progress_tick(
     int force
 )
 {
-    if (!ctx || written_bytes > ctx->total_bytes)
+    if (!ctx || !ctx->total_bytes ||
+        ctx->total_bytes > YASND_PROGRESS_MAX_BYTES ||
+        ctx->total_bytes > YASND_METRICS_MAX_BYTES ||
+        written_bytes > ctx->total_bytes ||
+        written_bytes < ctx->last_written_bytes ||
+        fallback_blocks < ctx->last_fallback_blocks ||
+        unreadable_sectors < ctx->last_unreadable_sectors)
         return -1;
 
     yasnd_clock_update(
@@ -55,8 +64,12 @@ int yasnd_dump_progress_tick(
 
     if (!force &&
         elapsed_ms - ctx->last_refresh_ms
-            < YASND_REFRESH_MS)
+            < YASND_REFRESH_MS) {
+        ctx->last_written_bytes = written_bytes;
+        ctx->last_fallback_blocks = fallback_blocks;
+        ctx->last_unreadable_sectors = unreadable_sectors;
         return 0;
+    }
 
     yasnd_progress_t progress;
     yasnd_metrics_t metrics;
@@ -88,8 +101,38 @@ int yasnd_dump_progress_tick(
     yasnd_progress_ui_update_metrics(&metrics);
 
     ctx->last_refresh_ms = elapsed_ms;
+    ctx->last_written_bytes = written_bytes;
+    ctx->last_fallback_blocks = fallback_blocks;
+    ctx->last_unreadable_sectors = unreadable_sectors;
 
     return 0;
+}
+
+static int valid_transition(
+    yasnd_ui_state_t current,
+    yasnd_ui_state_t next)
+{
+    switch (current) {
+        case YASND_UI_RUNNING:
+            return next == YASND_UI_RUNNING ||
+                   next == YASND_UI_FINALIZING ||
+                   next == YASND_UI_FAILED;
+
+        case YASND_UI_FINALIZING:
+            return next == YASND_UI_FINALIZING ||
+                   next == YASND_UI_SUCCESS ||
+                   next == YASND_UI_FAILED;
+
+        case YASND_UI_SUCCESS:
+            return next == YASND_UI_SUCCESS ||
+                   next == YASND_UI_FAILED;
+
+        case YASND_UI_FAILED:
+            return next == YASND_UI_FAILED;
+
+        default:
+            return 0;
+    }
 }
 
 int yasnd_dump_progress_state(
@@ -100,7 +143,7 @@ int yasnd_dump_progress_state(
     yasnd_ui_state_t state
 )
 {
-    if (!ctx)
+    if (!ctx || !ctx->total_bytes)
         return -1;
 
     switch (state) {
@@ -119,8 +162,7 @@ int yasnd_dump_progress_state(
          unreadable_sectors != 0))
         return -1;
 
-    if (ctx->state == YASND_UI_FAILED &&
-        state != YASND_UI_FAILED)
+    if (!valid_transition(ctx->state, state))
         return -1;
 
     if (yasnd_dump_progress_tick(

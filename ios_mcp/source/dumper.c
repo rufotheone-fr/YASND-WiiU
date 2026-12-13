@@ -150,7 +150,7 @@ static int mlc_dump(
     int fsaHandle, int y_offset, int *progress_started,
     uint64_t expected_mlc_size
 ){
-    yasnd_dump_progress_t progress_ctx;
+    yasnd_dump_progress_t progress_ctx = {0};
     int progress_active = 0;
     char first_error[101] = {0};
     int result = -1;

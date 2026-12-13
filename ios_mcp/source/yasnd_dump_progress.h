@@ -9,6 +9,9 @@ typedef struct {
     yasnd_clock_t clock;
     uint64_t total_bytes;
     uint64_t last_refresh_ms;
+    uint64_t last_written_bytes;
+    uint32_t last_fallback_blocks;
+    uint32_t last_unreadable_sectors;
     yasnd_ui_state_t state;
 } yasnd_dump_progress_t;
 

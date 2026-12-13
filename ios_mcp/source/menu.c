@@ -283,9 +283,13 @@ static void dump_shutdown_error(
         yasnd_progress_ui_set_state(YASND_UI_FAILED);
 
         /*
-         * Keep the original backup message intact.
-         * Report shutdown errors on the instruction line.
+         * A shutdown error prevents final backup validation.
+         * Never leave a success message on a failed screen.
          */
+        yasnd_progress_ui_set_message(
+            "Shutdown error. Backup not fully validated.",
+            COLOR_ERROR
+        );
         yasnd_progress_ui_set_instruction(
             message, COLOR_ERROR
         );

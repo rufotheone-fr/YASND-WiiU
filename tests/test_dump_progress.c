@@ -313,6 +313,107 @@ int main(void)
 
     puts("PASS: unreadable sector");
 
+    puts("=== STATE TRANSITION MATRIX ===");
+
+    const yasnd_ui_state_t states[] = {
+        YASND_UI_RUNNING,
+        YASND_UI_FINALIZING,
+        YASND_UI_SUCCESS,
+        YASND_UI_FAILED
+    };
+
+    const int allowed[4][4] = {
+        {1, 1, 0, 1},
+        {0, 1, 1, 1},
+        {0, 0, 1, 1},
+        {0, 0, 0, 1}
+    };
+
+    for (unsigned int from = 0; from < 4; from++) {
+        for (unsigned int to = 0; to < 4; to++) {
+            CHECK(yasnd_dump_progress_begin(
+                &ctx, TOTAL) == 0);
+
+            if (from == 1 || from == 2) {
+                CHECK(yasnd_dump_progress_state(
+                    &ctx, TOTAL, 0, 0,
+                    YASND_UI_FINALIZING) == 0);
+            }
+
+            if (from == 2 || from == 3) {
+                CHECK(yasnd_dump_progress_state(
+                    &ctx, TOTAL, 0, 0,
+                    states[from]) == 0);
+            }
+
+            before = state_calls;
+
+            CHECK(yasnd_dump_progress_state(
+                &ctx, TOTAL, 0, 0, states[to])
+                == (allowed[from][to] ? 0 : -1));
+
+            CHECK(ctx.state ==
+                states[allowed[from][to] ? to : from]);
+
+            CHECK(state_calls ==
+                before + allowed[from][to]);
+        }
+    }
+
+    puts("PASS: all 16 state transitions");
+
+    puts("=== CONTEXT AND COUNTER GUARDS ===");
+
+    yasnd_dump_progress_t empty = {0};
+
+    CHECK(yasnd_dump_progress_tick(
+        &empty, 0, 0, 0, 0) == -1);
+
+    CHECK(yasnd_dump_progress_state(
+        &empty, 0, 0, 0, YASND_UI_FAILED) == -1);
+
+    CHECK(yasnd_dump_progress_begin(&ctx, TOTAL) == 0);
+
+    before = progress_calls;
+
+    CHECK(yasnd_dump_progress_tick(
+        &ctx, 2 * MIB, 3, 1, 0) == 0);
+
+    CHECK(progress_calls == before);
+
+    CHECK(yasnd_dump_progress_tick(
+        &ctx, MIB, 3, 1, 0) == -1);
+
+    CHECK(yasnd_dump_progress_tick(
+        &ctx, 2 * MIB, 2, 1, 0) == -1);
+
+    CHECK(yasnd_dump_progress_tick(
+        &ctx, 2 * MIB, 3, 0, 0) == -1);
+
+    CHECK(progress_calls == before);
+
+    CHECK(ctx.last_written_bytes == 2 * MIB);
+    CHECK(ctx.last_fallback_blocks == 3);
+    CHECK(ctx.last_unreadable_sectors == 1);
+
+    CHECK(yasnd_dump_progress_state(
+        &ctx, TOTAL, 3, 0,
+        YASND_UI_FINALIZING) == -1);
+
+    CHECK(ctx.state == YASND_UI_RUNNING);
+
+    CHECK(yasnd_dump_progress_state(
+        &ctx, 2 * MIB, 3, 1,
+        YASND_UI_FAILED) == 0);
+
+    CHECK(yasnd_dump_progress_begin(&ctx, TOTAL) == 0);
+
+    CHECK(ctx.last_written_bytes == 0);
+    CHECK(ctx.last_fallback_blocks == 0);
+    CHECK(ctx.last_unreadable_sectors == 0);
+
+    puts("PASS: context and counter guards");
+
     CHECK(progress_calls == metrics_calls);
 
     printf("\nTOTAL CHECKS PASSED: %u\n", checks);
