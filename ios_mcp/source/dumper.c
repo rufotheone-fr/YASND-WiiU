@@ -1,4 +1,6 @@
 #include "yasnd_format.h"
+#include "yasnd_progress.h"
+#include "yasnd_metrics.h"
 #include "yasnd_dump_progress.h"
 #include "imports.h"
 #include "gfx.h"
@@ -11,6 +13,37 @@
 #include <unistd.h>
 
 #define STR_BUFF_SZ 0x120
+#define MLC_SECTOR_SIZE 512U
+#define MLC_READ_SECTORS 128U
+#define MLC_SD_MARGIN (64ULL * YASND_MIB)
+
+static int mlc_validate_geometry(const MDBlkDrv *drv)
+{
+    if (!drv ||
+        drv->params.device_type != SAL_DEVICE_TYPE_MLC ||
+        drv->params.blockSize != MLC_SECTOR_SIZE ||
+        drv->params.numBlocks == 0)
+        return -1;
+
+    uint64_t sectors = drv->params.numBlocks;
+
+    if (sectors > (UINT64_MAX - MLC_SD_MARGIN) / MLC_SECTOR_SIZE ||
+        sectors > YASND_PROGRESS_MAX_BYTES / MLC_SECTOR_SIZE ||
+        sectors > YASND_METRICS_MAX_BYTES / MLC_SECTOR_SIZE)
+        return -1;
+
+    return 0;
+}
+
+_Static_assert(
+    YASND_PART_SIZE % (MLC_SECTOR_SIZE * MLC_READ_SECTORS) == 0,
+    "MLC read blocks must align with part boundaries"
+);
+
+_Static_assert(
+    YASND_PART_SIZE <= UINT32_MAX,
+    "Part size must fit in uint32_t"
+);
 
 
 static void ssleep(uint32_t s){
@@ -114,7 +147,8 @@ static void mlc_remember_error(
 }
 
 static int mlc_dump(
-    int fsaHandle, int y_offset, int *progress_started
+    int fsaHandle, int y_offset, int *progress_started,
+    uint64_t expected_mlc_size
 ){
     yasnd_dump_progress_t progress_ctx;
     int progress_active = 0;
@@ -140,29 +174,26 @@ static int mlc_dump(
     MDReadInfo();
     MDBlkDrv *blkDrv = MDGetBlkDrv(0);
 
-    if (!blkDrv ||
-        blkDrv->params.device_type != SAL_DEVICE_TYPE_MLC) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_print(20, y_offset, 0,
-                  "MLC device not found!");
-        return -1;
-    }
-    uint64_t mlc_num_blocks = blkDrv->params.numBlocks;
-    uint32_t mlc_block_size = blkDrv->params.blockSize;
-    if (mlc_num_blocks == 0 ||
-        mlc_block_size != 512 ||
-        mlc_num_blocks > UINT64_MAX / mlc_block_size ||
-        mlc_num_blocks > YASND_PROGRESS_MAX_BYTES / mlc_block_size ||
-        mlc_num_blocks > YASND_METRICS_MAX_BYTES / mlc_block_size) {
+    if (mlc_validate_geometry(blkDrv) != 0) {
         gfx_set_font_color(COLOR_ERROR);
         gfx_print(20, y_offset, 0,
                   "Invalid or unsupported MLC geometry!");
         return -1;
     }
 
+    uint64_t mlc_num_blocks = blkDrv->params.numBlocks;
+    uint32_t mlc_block_size = blkDrv->params.blockSize;
+
     uint64_t mlc_size = mlc_num_blocks * mlc_block_size;
 
-    size_t buffer_size_lba = 128;
+    if (mlc_size != expected_mlc_size) {
+        gfx_set_font_color(COLOR_ERROR);
+        gfx_print(20, y_offset, 0,
+                  "MLC geometry changed after preflight!");
+        return -1;
+    }
+
+    size_t buffer_size_lba = MLC_READ_SECTORS;
     size_t buffer_size = mlc_block_size * buffer_size_lba;
 
     
@@ -262,7 +293,19 @@ static int mlc_dump(
         }
         if (file < 0) {
             part_bytes = 0;
-            snprintf(str_buffer, STR_BUFF_SZ, "/vol/storage_recovsd/mlc.bin.part%02d", ++current_file_index);
+            int name_length = snprintf(
+                str_buffer, STR_BUFF_SZ,
+                "/vol/storage_recovsd/mlc.bin.part%02d",
+                ++current_file_index
+            );
+
+            if (name_length <= 0 ||
+                (size_t)name_length >= STR_BUFF_SZ) {
+                mlc_remember_error(
+                    first_error, "Invalid backup part filename!"
+                );
+                goto error;
+            }
             int res = FSA_OpenFile(fsaHandle, str_buffer, "w", &file);
             if (res < 0) {
                 file = -1;
@@ -283,7 +326,7 @@ static int mlc_dump(
             print_counter = 40;
         }
 
-        memset(io_buffer, 0xbaad, buffer_size);
+        memset(io_buffer, 0xAD, buffer_size);
         
         int try = 0;
         do{
@@ -317,6 +360,13 @@ static int mlc_dump(
         //! retry 5 times as there are read failures in several places
         if(mlc_result)
         {
+            if (read_errors2 == UINT32_MAX) {
+                mlc_remember_error(
+                    first_error, "Fallback counter overflow!"
+                );
+                goto error;
+            }
+
             read_errors2++;
 
             if (progress_active) {
@@ -413,8 +463,17 @@ static int mlc_dump(
 
             print_counter = 0;
         }
+        if (part_bytes > YASND_PART_SIZE ||
+            buffer_size == 0 ||
+            buffer_size > YASND_PART_SIZE - part_bytes) {
+            mlc_remember_error(
+                first_error, "Backup part size limit exceeded!"
+            );
+            goto error;
+        }
+
         int write_result = FSA_WriteFile(fsaHandle, io_buffer, 1, buffer_size, file, 0);
-        if (write_result != buffer_size) {
+        if (write_result < 0 || (size_t)write_result != buffer_size) {
             snprintf(
                 first_error, sizeof(first_error),
                 "SD write failed: expected %u, result %d",
@@ -447,7 +506,7 @@ static int mlc_dump(
             }
         }
         //split every 2GB because of FAT32
-        if ((lba * mlc_block_size % 0x80000000) == 0) {
+        if (part_bytes == YASND_PART_SIZE) {
             if (mlc_finish_part(
                     fsaHandle, &file, part_bytes
                 ) != 0) {
@@ -473,7 +532,7 @@ static int mlc_dump(
             }
         }
     }
-    while(lba < mlc_num_blocks); //! TODO: make define MLC32_SECTOR_COUNT:
+    while(lba < mlc_num_blocks);
 
     // Verify the final partial file.
     if (file >= 0) {
@@ -733,33 +792,28 @@ cleanup:
 }
 
 static int dump_check_free_space(
-    int fsaHandle, int y_offset
+    int fsaHandle, int y_offset, uint64_t *checked_size
 ) {
-    const uint64_t margin = 64ULL * 1024 * 1024;
+    if (!checked_size)
+        return -1;
+
+    *checked_size = 0;
+    const uint64_t margin = MLC_SD_MARGIN;
 
     MDReadInfo();
     MDBlkDrv *blkDrv = MDGetBlkDrv(0);
 
-    if (!blkDrv ||
-        blkDrv->params.device_type != SAL_DEVICE_TYPE_MLC ||
-        blkDrv->params.numBlocks == 0 ||
-        blkDrv->params.blockSize != 512) {
-
+    if (mlc_validate_geometry(blkDrv) != 0) {
         gfx_set_font_color(COLOR_ERROR);
         gfx_print(
             20, y_offset, GfxPrintFlag_ClearBG,
-            "Invalid MLC geometry!"
+            "Invalid or unsupported MLC geometry!"
         );
         return -1;
     }
 
     uint64_t sectors = blkDrv->params.numBlocks;
-
-    if (sectors >
-        (UINT64_MAX - margin) / 512ULL)
-        return -1;
-
-    uint64_t mlc_size = sectors * 512ULL;
+    uint64_t mlc_size = sectors * MLC_SECTOR_SIZE;
     uint64_t required = mlc_size + margin;
 
     uint32_t space_words[2] = {0, 0};
@@ -834,6 +888,7 @@ static int dump_check_free_space(
 
     gfx_set_font_color(COLOR_PRIMARY);
 
+    *checked_size = mlc_size;
     return 0;
 }
 
@@ -848,7 +903,9 @@ int dump_mlc_only(int fsaHandle, int *progress_started){
     if (res != 0)
         return res;
 
-    res = dump_check_free_space(fsaHandle, 30);
+    uint64_t checked_size = 0;
+
+    res = dump_check_free_space(fsaHandle, 30, &checked_size);
 
     if (res != 0)
         return res;
@@ -865,5 +922,5 @@ int dump_mlc_only(int fsaHandle, int *progress_started){
     if (res != 0)
         return res;
 
-    return mlc_dump(fsaHandle, 90, progress_started);
+    return mlc_dump(fsaHandle, 90, progress_started, checked_size);
 }

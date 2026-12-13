@@ -1,4 +1,5 @@
 #include "mdinfo.h"
+#include <stddef.h>
 #include "utils.h"
 
 // Since physical and virtual addresses match for IOS-FS, we can use these without address translation
@@ -30,11 +31,18 @@ int MDReadInfo(void)
 
 MDBlkDrv* MDGetBlkDrv(int index)
 {
+    if (index < 0 ||
+        (unsigned int)index >= sizeof(blkDrvs) / sizeof(blkDrvs[0]))
+        return NULL;
+
     return &blkDrvs[index];
 }
 
 int MDGetCID(int deviceId, uint32_t* cid)
 {
+    if (!cid || deviceId < 0x42 || deviceId > 0x49)
+        return -1;
+
     int idx = deviceId - 0x42;
     if (idx < 0 || idx >= 8 || !devicePointers[idx]) {
         return -1;
@@ -50,6 +58,9 @@ int MDGetCID(int deviceId, uint32_t* cid)
 
 int MDGetCSD(int deviceId, uint32_t* csd)
 {
+    if (!csd || deviceId < 0x42 || deviceId > 0x49)
+        return -1;
+
     int idx = deviceId - 0x42;
     if (idx < 0 || idx >= 8 || !devicePointers[idx]) {
         return -1;

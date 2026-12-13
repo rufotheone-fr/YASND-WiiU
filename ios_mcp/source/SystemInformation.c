@@ -267,7 +267,7 @@ void option_SystemInformation(void)
     for (unsigned int i = 0; i < 2; i++) {
         MDBlkDrv* drv = MDGetBlkDrv(i);
         // Ignore unregistered drivers and the SD Card
-        if (!drv->registered || drv->params.device_type == SAL_DEVICE_TYPE_SD_CARD) {
+        if (!drv || !drv->registered || drv->params.device_type == SAL_DEVICE_TYPE_SD_CARD) {
             continue;
         }
 
