@@ -1,3 +1,4 @@
+#include "yasnd_format.h"
 /*
  *   Copyright (C) 2022 GaryOderNichts
  *
@@ -293,14 +294,17 @@ void option_SystemInformation(void)
         const uint16_t prv = drv->params.mid_prv & 0xff;
         const uint32_t totalSizeMiB = (uint32_t) ((drv->params.numBlocks * drv->params.blockSize) / 1024ull / 1024ull);
 
+        char blocks_text[YASND_U64_DEC_SIZE];
+        yasnd_u64_dec(drv->params.numBlocks, blocks_text);
+
         x_pos += (CHAR_SIZE_DRC_X * 2);
         y_pos = gfx_printf(x_pos, y_pos, GfxPrintFlag_NewlinePlus4,
             "Manufacturer ID: 0x%02x (%s)\n"
             "Product revision: 0x%02x (%d.%d)\n"
             "Product name: %s\n"
-            "Size: %llu x %lu (%lu MiB)\n",
+            "Size: %s x %lu (%lu MiB)\n",
             mid, manufacturer, prv, prv >> 4, prv & 0xf, drv->params.name1,
-            drv->params.numBlocks, drv->params.blockSize, totalSizeMiB);
+            blocks_text, drv->params.blockSize, totalSizeMiB);
 
         // Display the full CID and CSD registers
         uint32_t cid[4];

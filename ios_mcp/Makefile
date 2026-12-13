@@ -56,6 +56,10 @@ ifeq ($(DC_INIT), 1)
 	CFLAGS += -DDC_INIT
 endif
 
+ifeq ($(YASND_SELFTEST),1)
+	CFLAGS += -DYASND_SELFTEST
+endif
+
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level
 # containing include and lib
@@ -125,7 +129,7 @@ $(OUTPUT).bin: $(OUTPUT).elf
 	@echo "built ... $(notdir $@)"
 	@$(OBJCOPY) -j .text -j .rodata -j .data -O binary $(OUTPUT).elf $@
 
-$(OUTPUT)_syms.h:
+$(OUTPUT)_syms.h: $(OUTPUT).elf
 	@echo "#ifndef $(TARGETNAME)_SYMS_H" > $@
 	@echo "#define $(TARGETNAME)_SYMS_H" >> $@
 	@$(OBJDUMP) -EB -t -marm $(OUTPUT).elf | grep 'g     F .text' | grep -v '.hidden' | awk '{print "#define " $$6 " 0x" $$1}' >> $@

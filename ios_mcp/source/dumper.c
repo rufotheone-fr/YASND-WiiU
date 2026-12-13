@@ -1,3 +1,4 @@
+#include "yasnd_format.h"
 #include "imports.h"
 #include "gfx.h"
 #include "mdinfo.h"
@@ -272,6 +273,9 @@ int mlc_dump(int fsaHandle, int y_offset){
     uint64_t lba = 0;
     uint8_t color = 0;
     char *str_buffer = NULL;
+    char value_a[YASND_U64_DEC_SIZE];
+    char value_b[YASND_U64_DEC_SIZE];
+    char sector_hex[YASND_U64_HEX_SIZE];
 
     MDReadInfo();
     MDBlkDrv *blkDrv = MDGetBlkDrv(0);
@@ -319,10 +323,13 @@ int mlc_dump(int fsaHandle, int y_offset){
         goto error;
     }
 
+    yasnd_u64_dec(mlc_num_blocks, value_a);
+    yasnd_u64_dec(mlc_size, value_b);
+
     snprintf(
         str_buffer, STR_BUFF_SZ,
-        "MLC sectors: %llu\nSector size: %lu\nExpected bytes: %llu\n",
-        mlc_num_blocks, mlc_block_size, mlc_size
+        "MLC sectors: %s\nSector size: %lu\nExpected bytes: %s\n",
+        value_a, mlc_block_size, value_b
     );
 
     if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
@@ -396,7 +403,14 @@ int mlc_dump(int fsaHandle, int y_offset){
             SMC_SetNotificationLED(color?NOTIF_LED_BLUE:NOTIF_LED_ORANGE);
             color=!color;
             print_counter = 40;
-            gfx_printf(20, y_offset, GfxPrintFlag_ClearBG, "mlc         = %011llu / %011llu, mlc res %08X, errors %lu, bad sectors %lu", lba * mlc_block_size, mlc_size, mlc_result, read_errors2, bad_blocks);
+            yasnd_u64_dec_pad(lba * mlc_block_size, 11, value_a);
+            yasnd_u64_dec_pad(mlc_size, 11, value_b);
+
+            gfx_printf(
+                20, y_offset, GfxPrintFlag_ClearBG,
+                "mlc         = %s / %s, mlc res %08X, errors %lu, bad sectors %lu",
+                value_a, value_b, mlc_result, read_errors2, bad_blocks
+            );
         }
 
         memset(io_buffer, 0xbaad, buffer_size);
@@ -410,7 +424,10 @@ int mlc_dump(int fsaHandle, int y_offset){
         }while(mlc_result && (try < 5));
 
         if(try>1){
-            snprintf(str_buffer, STR_BUFF_SZ, "%08llX;%u;%u\n", lba, try, mlc_result);
+            yasnd_u64_hex(lba, 8, sector_hex);
+            snprintf(str_buffer, STR_BUFF_SZ, "%s;%u;%u\n",
+                     sector_hex, (unsigned int)try,
+                     (unsigned int)mlc_result);
             if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
                 gfx_set_font_color(COLOR_ERROR);
                 gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
@@ -423,8 +440,6 @@ int mlc_dump(int fsaHandle, int y_offset){
         {
             read_errors2++;
             gfx_printf(20, y_offset + 20, 0, "mlc_result: %d", mlc_result);
-            //snprintf(str_buffer, STR_BUFF_SZ, "Readerror: %08llX;%u\n", lba, mlc_result);
-            //FSA_WriteFile(fsaHandle, str_buffer, 1, strnlen(str_buffer, STR_BUFF_SZ), logfile, 0);
             // Retry each sector at its correct buffer offset.
             for (uint64_t s = 0; s < buffer_size_lba; s++) {
                 int sector_try = 0;
@@ -445,10 +460,11 @@ int mlc_dump(int fsaHandle, int y_offset){
                 } while (mlc_result && sector_try < 5);
 
                 if (sector_try > 1 || mlc_result) {
+                    yasnd_u64_hex(lba + s, 8, sector_hex);
                     snprintf(
                         str_buffer, STR_BUFF_SZ,
-                        "Sector %08llX; attempts=%d; result=%d\n",
-                        lba + s, sector_try, mlc_result
+                        "Sector %s; attempts=%d; result=%d\n",
+                        sector_hex, sector_try, mlc_result
                     );
 
                     if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
@@ -460,23 +476,26 @@ int mlc_dump(int fsaHandle, int y_offset){
 
                 if (mlc_result) {
                     bad_blocks++;
+                    yasnd_u64_hex(lba + s, 8, sector_hex);
 
                     gfx_set_font_color(COLOR_ERROR);
                     gfx_printf(
                         20, y_offset + 20,
                         GfxPrintFlag_ClearBG,
-                        "Unreadable sector: %08llX",
-                        lba + s
+                        "Unreadable sector: %s",
+                        sector_hex
                     );
 
                     goto error;
                 }
             }
 
+            yasnd_u64_hex(lba, 8, sector_hex);
+
             snprintf(
                 str_buffer, STR_BUFF_SZ,
-                "Block %08llX recovered sector by sector\n",
-                lba
+                "Block %s recovered sector by sector\n",
+                sector_hex
             );
 
             if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
@@ -568,14 +587,17 @@ error:
         result = -1;
 
     if (logfile >= 0 && str_buffer) {
+        yasnd_u64_dec(lba * mlc_block_size, value_a);
+        yasnd_u64_dec(mlc_size, value_b);
+
         snprintf(
             str_buffer, STR_BUFF_SZ,
-            "\nBytes written: %llu / %llu\n"
+            "\nBytes written: %s / %s\n"
             "Fallback blocks: %lu\n"
             "Unreadable sectors: %lu\n"
             "Data result: %s\n",
-            lba * mlc_block_size,
-            mlc_size,
+            value_a,
+            value_b,
             read_errors2,
             bad_blocks,
             result == 0 ? "COMPLETE" : "INCOMPLETE"
@@ -607,10 +629,13 @@ error:
         result == 0 ? COLOR_PRIMARY : COLOR_ERROR
     );
 
+    yasnd_u64_dec_pad(lba * mlc_block_size, 11, value_a);
+    yasnd_u64_dec_pad(mlc_size, 11, value_b);
+
     gfx_printf(
         20, y_offset, GfxPrintFlag_ClearBG,
-        "MLC: %011llu / %011llu bytes",
-        lba * mlc_block_size, mlc_size
+        "MLC: %s / %s bytes",
+        value_a, value_b
     );
 
     gfx_print(
@@ -898,24 +923,32 @@ static int dump_check_free_space(
         ((uint64_t)space_words[0] << 32) |
         space_words[1];
 
+    char mlc_text[YASND_U64_DEC_SIZE];
+    char free_text[YASND_U64_DEC_SIZE];
+    char required_text[YASND_U64_DEC_SIZE];
+
+    yasnd_u64_dec(mlc_size / 1048576ULL, mlc_text);
+    yasnd_u64_dec(free_space / 1048576ULL, free_text);
+    yasnd_u64_dec(required / 1048576ULL, required_text);
+
     gfx_set_font_color(COLOR_PRIMARY);
 
     gfx_printf(
         20, y_offset, GfxPrintFlag_ClearBG,
-        "MLC size: %llu MiB",
-        mlc_size / 1048576ULL
+        "MLC size: %s MiB",
+        mlc_text
     );
 
     gfx_printf(
         20, y_offset + 20, GfxPrintFlag_ClearBG,
-        "SD free: %llu MiB",
-        free_space / 1048576ULL
+        "SD free: %s MiB",
+        free_text
     );
 
     gfx_printf(
         20, y_offset + 40, GfxPrintFlag_ClearBG,
-        "Required: %llu MiB",
-        required / 1048576ULL
+        "Required: %s MiB",
+        required_text
     );
 
     if (free_space < required) {

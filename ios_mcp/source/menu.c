@@ -28,6 +28,9 @@
 #include "mcp_misc.h"
 #include "mdinfo.h"
 #include "dumper.h"
+#ifdef YASND_SELFTEST
+#include "yasnd_selftest.h"
+#endif
 
 #include <string.h>
 #include <unistd.h>
@@ -70,6 +73,9 @@ static const Menu mainMenuOptions[] = {
     {"Dump Syslogs",        {.callback = option_DumpSyslogs}},
     {"Dump OTP + SEEPROM",  {.callback = option_DumpOtpAndSeeprom}},
     {"System Information",  {.callback = option_SystemInformation}},
+#ifdef YASND_SELFTEST
+    {"Format Self-Test",    {.callback = option_FormatSelfTest}},
+#endif
     {"Shutdown",            {.callback = option_Shutdown}},
 };
 
@@ -340,7 +346,7 @@ static void option_dumpMlcOnly(void){
         return;
 
     gfx_clear(COLOR_BACKGROUND);
-    drawTopBar("RuFo NAND Dumper - MLC only");
+    drawTopBar("YASND - MLC only");
 
     int res = dump_mlc_only(fsaHandle);
 
@@ -1500,7 +1506,7 @@ int menuThread(void* arg)
 
     int selected = 0;
     while (1) {
-        selected = drawMenu("RuFo NAND Dumper v0.01-alpha - based on Recovery Menu",
+        selected = drawMenu("YASND v0.02-alpha - based on Recovery Menu",
             mainMenuOptions, ARRAY_SIZE(mainMenuOptions), selected,
             MenuFlag_ShowGitHubLink, 16, 16+8+2+8);
         if (selected >= 0 && selected < ARRAY_SIZE(mainMenuOptions)) {
