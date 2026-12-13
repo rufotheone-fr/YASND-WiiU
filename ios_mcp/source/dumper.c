@@ -1,4 +1,5 @@
 #include "yasnd_format.h"
+#include "yasnd_dump_progress.h"
 #include "imports.h"
 #include "gfx.h"
 #include "mdinfo.h"
@@ -258,7 +259,20 @@ static int mlc_finish_part(
     return result;
 }
 
-int mlc_dump(int fsaHandle, int y_offset){
+static void mlc_remember_error(
+    char *buffer, const char *message
+)
+{
+    if (!buffer[0])
+        snprintf(buffer, 101, "%s", message);
+}
+
+static int mlc_dump(
+    int fsaHandle, int y_offset, int *progress_started
+){
+    yasnd_dump_progress_t progress_ctx;
+    int progress_active = 0;
+    char first_error[101] = {0};
     int result = -1;
     int logfile = -1;
     int file = -1;
@@ -289,7 +303,11 @@ int mlc_dump(int fsaHandle, int y_offset){
     }
     uint64_t mlc_num_blocks = blkDrv->params.numBlocks;
     uint32_t mlc_block_size = blkDrv->params.blockSize;
-    if (mlc_num_blocks == 0 || mlc_block_size != 512) {
+    if (mlc_num_blocks == 0 ||
+        mlc_block_size != 512 ||
+        mlc_num_blocks > UINT64_MAX / mlc_block_size ||
+        mlc_num_blocks > YASND_PROGRESS_MAX_BYTES / mlc_block_size ||
+        mlc_num_blocks > YASND_METRICS_MAX_BYTES / mlc_block_size) {
         gfx_set_font_color(COLOR_ERROR);
         gfx_print(20, y_offset, 0,
                   "Invalid or unsupported MLC geometry!");
@@ -312,14 +330,14 @@ int mlc_dump(int fsaHandle, int y_offset){
     str_buffer = IOS_HeapAllocAligned(CROSS_PROCESS_HEAP_ID, STR_BUFF_SZ, 0x40);
     if (!str_buffer) {
         gfx_set_font_color(COLOR_ERROR);
-        gfx_print(16, y_offset, 0, "Out of memory!");
+        mlc_remember_error(first_error, "Out of memory!");
         goto error;
     }
 
     int res = FSA_OpenFile(fsaHandle, "/vol/storage_recovsd/mlc.log", "w", &logfile);
     if (res < 0) {
         logfile = -1;
-        gfx_printf(20, y_offset, 0, "Failed to open mlc.log for writing");
+        mlc_remember_error(first_error, "Failed to open mlc.log!");
         goto error;
     }
 
@@ -333,17 +351,16 @@ int mlc_dump(int fsaHandle, int y_offset){
     );
 
     if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG,
-                  "MLC geometry log write failed!");
+        mlc_remember_error(
+            first_error, "MLC geometry log write failed!"
+        );
         goto error;
     }
 
     const uint16_t mid = blkDrv->params.mid_prv >> 16;
     snprintf(str_buffer, STR_BUFF_SZ, "mid: %X\n", mid);
     if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
+        mlc_remember_error(first_error, "MLC log write failed!");
         goto error;
     }
 
@@ -352,8 +369,7 @@ int mlc_dump(int fsaHandle, int y_offset){
     if (res == 0) {
         snprintf(str_buffer, STR_BUFF_SZ, "CID: %08lx%08lx%08lx%08lx\n", cid[0], cid[1], cid[2], cid[3]);
         if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-            gfx_set_font_color(COLOR_ERROR);
-            gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
+            mlc_remember_error(first_error, "MLC log write failed!");
             goto error;
         }
     }
@@ -371,13 +387,26 @@ int mlc_dump(int fsaHandle, int y_offset){
     }
 
     if (fsa_raw_open_result != 0) {
-        gfx_set_font_color(COLOR_ERROR);
-        gfx_printf(
-            20, y_offset, GfxPrintFlag_ClearBG,
+        snprintf(
+            first_error, sizeof(first_error),
             "Failed to open MLC: %d",
             fsa_raw_open_result
         );
         goto error;
+    }
+
+    if (progress_started) {
+        if (yasnd_dump_progress_begin(
+                &progress_ctx, mlc_size
+            ) != 0) {
+            mlc_remember_error(
+                first_error, "Progress initialization failed!"
+            );
+            goto error;
+        }
+
+        progress_active = 1;
+        *progress_started = 1;
     }
 
     do
@@ -393,24 +422,37 @@ int mlc_dump(int fsaHandle, int y_offset){
             int res = FSA_OpenFile(fsaHandle, str_buffer, "w", &file);
             if (res < 0) {
                 file = -1;
-                gfx_printf(20, y_offset, 0, "Failed to open %s for writing", str_buffer);
+                snprintf(
+                    first_error, sizeof(first_error),
+                    "Failed to open backup part %d: %d",
+                    current_file_index, res
+                );
                 goto error;
             }
         }
-        //! print only every 4th time
-        if(print_counter-- == 0)
-        {
-            SMC_SetNotificationLED(color?NOTIF_LED_BLUE:NOTIF_LED_ORANGE);
-            color=!color;
-            print_counter = 40;
-            yasnd_u64_dec_pad(lba * mlc_block_size, 11, value_a);
-            yasnd_u64_dec_pad(mlc_size, 11, value_b);
-
-            gfx_printf(
-                20, y_offset, GfxPrintFlag_ClearBG,
-                "mlc         = %s / %s, mlc res %08X, errors %lu, bad sectors %lu",
-                value_a, value_b, mlc_result, read_errors2, bad_blocks
+        /* Preserve the original LED activity. */
+        if (print_counter-- == 0) {
+            SMC_SetNotificationLED(
+                color ? NOTIF_LED_BLUE : NOTIF_LED_ORANGE
             );
+            color = !color;
+            print_counter = 40;
+
+            if (!progress_started) {
+                yasnd_u64_dec_pad(
+                    lba * mlc_block_size, 11, value_a
+                );
+                yasnd_u64_dec_pad(
+                    mlc_size, 11, value_b
+                );
+
+                gfx_set_font_color(COLOR_PRIMARY);
+                gfx_printf(
+                    20, y_offset, GfxPrintFlag_ClearBG,
+                    "MLC: %s / %s bytes",
+                    value_a, value_b
+                );
+            }
         }
 
         memset(io_buffer, 0xbaad, buffer_size);
@@ -419,6 +461,16 @@ int mlc_dump(int fsaHandle, int y_offset){
         do{
             mlc_result = FSA_RawRead(fsaHandle, io_buffer, mlc_block_size, buffer_size_lba, lba, fsa_raw_handle);
             try++;
+
+            if (progress_active && yasnd_dump_progress_tick(
+                    &progress_ctx,
+                    lba * mlc_block_size,
+                    read_errors2, bad_blocks,
+                    0
+                ) != 0) {
+                mlc_remember_error(first_error, "Progress calculation failed!");
+                goto error;
+            }
             if(mlc_result)
                 usleep(1000);
         }while(mlc_result && (try < 5));
@@ -429,8 +481,7 @@ int mlc_dump(int fsaHandle, int y_offset){
                      sector_hex, (unsigned int)try,
                      (unsigned int)mlc_result);
             if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-                gfx_set_font_color(COLOR_ERROR);
-                gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
+                mlc_remember_error(first_error, "MLC log write failed!");
                 goto error;
             }
         }
@@ -439,7 +490,23 @@ int mlc_dump(int fsaHandle, int y_offset){
         if(mlc_result)
         {
             read_errors2++;
-            gfx_printf(20, y_offset + 20, 0, "mlc_result: %d", mlc_result);
+
+            if (progress_active) {
+                yasnd_progress_ui_set_message(
+                    "Recovering block sector by sector...",
+                    COLOR_PRIMARY
+                );
+            }
+
+            if (progress_active && yasnd_dump_progress_tick(
+                    &progress_ctx,
+                    lba * mlc_block_size,
+                    read_errors2, bad_blocks,
+                    1
+                ) != 0) {
+                mlc_remember_error(first_error, "Progress calculation failed!");
+                goto error;
+            }
             // Retry each sector at its correct buffer offset.
             for (uint64_t s = 0; s < buffer_size_lba; s++) {
                 int sector_try = 0;
@@ -457,7 +524,28 @@ int mlc_dump(int fsaHandle, int y_offset){
                     );
 
                     sector_try++;
+
+                    if (progress_active && yasnd_dump_progress_tick(
+                            &progress_ctx,
+                            lba * mlc_block_size,
+                            read_errors2, bad_blocks,
+                            0
+                        ) != 0) {
+                        mlc_remember_error(first_error, "Progress calculation failed!");
+                        goto error;
+                    }
                 } while (mlc_result && sector_try < 5);
+
+                if (mlc_result) {
+                    bad_blocks++;
+                    yasnd_u64_hex(lba + s, 8, sector_hex);
+
+                    snprintf(
+                        first_error, sizeof(first_error),
+                        "Unreadable sector: %s",
+                        sector_hex
+                    );
+                }
 
                 if (sector_try > 1 || mlc_result) {
                     yasnd_u64_hex(lba + s, 8, sector_hex);
@@ -468,26 +556,13 @@ int mlc_dump(int fsaHandle, int y_offset){
                     );
 
                     if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-                        gfx_set_font_color(COLOR_ERROR);
-                        gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
+                        mlc_remember_error(first_error, "MLC log write failed!");
                         goto error;
                     }
                 }
 
-                if (mlc_result) {
-                    bad_blocks++;
-                    yasnd_u64_hex(lba + s, 8, sector_hex);
-
-                    gfx_set_font_color(COLOR_ERROR);
-                    gfx_printf(
-                        20, y_offset + 20,
-                        GfxPrintFlag_ClearBG,
-                        "Unreadable sector: %s",
-                        sector_hex
-                    );
-
+                if (mlc_result)
                     goto error;
-                }
             }
 
             yasnd_u64_hex(lba, 8, sector_hex);
@@ -499,29 +574,57 @@ int mlc_dump(int fsaHandle, int y_offset){
             );
 
             if (mlc_log_write(fsaHandle, logfile, str_buffer) != 0) {
-                gfx_set_font_color(COLOR_ERROR);
-                gfx_print(20, y_offset + 20, GfxPrintFlag_ClearBG, "MLC log write failed!");
+                mlc_remember_error(first_error, "MLC log write failed!");
                 goto error;
             }
 
-            print_counter = 0; // print errors directly
+            if (progress_active)
+                yasnd_progress_ui_set_message(
+                    NULL, COLOR_PRIMARY
+                );
+
+            print_counter = 0;
         }
         int write_result = FSA_WriteFile(fsaHandle, io_buffer, 1, buffer_size, file, 0);
         if (write_result != buffer_size) {
-            gfx_printf(20, y_offset + 20, GfxPrintFlag_ClearBG, "mlc: Failed to write %d bytes to file (result: %d)!", buffer_size, write_result);
+            snprintf(
+                first_error, sizeof(first_error),
+                "SD write failed: expected %u, result %d",
+                (unsigned int)buffer_size, write_result
+            );
             goto error;
         }         
         part_bytes += buffer_size;
         lba += buffer_size_lba;
+
+        if (progress_active && lba == mlc_num_blocks) {
+            if (yasnd_dump_progress_state(
+                    &progress_ctx,
+                    lba * mlc_block_size,
+                    read_errors2, bad_blocks,
+                    YASND_UI_FINALIZING
+                ) != 0) {
+                mlc_remember_error(first_error, "Finalization state failed!");
+                goto error;
+            }
+        } else {
+            if (progress_active && yasnd_dump_progress_tick(
+                    &progress_ctx,
+                    lba * mlc_block_size,
+                    read_errors2, bad_blocks,
+                    0
+                ) != 0) {
+                mlc_remember_error(first_error, "Progress calculation failed!");
+                goto error;
+            }
+        }
         //split every 2GB because of FAT32
         if ((lba * mlc_block_size % 0x80000000) == 0) {
             if (mlc_finish_part(
                     fsaHandle, &file, part_bytes
                 ) != 0) {
-                gfx_set_font_color(COLOR_ERROR);
-                gfx_printf(
-                    20, y_offset + 20,
-                    GfxPrintFlag_ClearBG,
+                snprintf(
+                    first_error, sizeof(first_error),
                     "Part %d verification failed!",
                     current_file_index
                 );
@@ -536,8 +639,10 @@ int mlc_dump(int fsaHandle, int y_offset){
 
             if (mlc_log_write(
                     fsaHandle, logfile, str_buffer
-                ) != 0)
+                ) != 0) {
+                mlc_remember_error(first_error, "Part log write failed!");
                 goto error;
+            }
         }
     }
     while(lba < mlc_num_blocks); //! TODO: make define MLC32_SECTOR_COUNT:
@@ -547,11 +652,8 @@ int mlc_dump(int fsaHandle, int y_offset){
         if (mlc_finish_part(
                 fsaHandle, &file, part_bytes
             ) != 0) {
-            gfx_set_font_color(COLOR_ERROR);
-            gfx_print(
-                20, y_offset + 20,
-                GfxPrintFlag_ClearBG,
-                "Final part verification failed!"
+            mlc_remember_error(
+                first_error, "Final part verification failed!"
             );
             goto error;
         }
@@ -564,27 +666,35 @@ int mlc_dump(int fsaHandle, int y_offset){
 
         if (mlc_log_write(
                 fsaHandle, logfile, str_buffer
-            ) != 0)
+            ) != 0) {
+            mlc_remember_error(first_error, "Part log write failed!");
             goto error;
+        }
     }
 
     result = 0;
 
 error:
     if (file >= 0) {
-        if (FSA_CloseFile(fsaHandle, file) != 0)
+        if (FSA_CloseFile(fsaHandle, file) != 0) {
+            mlc_remember_error(first_error, "Backup part close failed!");
             result = -1;
+        }
         file = -1;
     }
 
     if (fsa_raw_handle >= 0) {
-        if (FSA_RawClose(fsaHandle, fsa_raw_handle) != 0)
+        if (FSA_RawClose(fsaHandle, fsa_raw_handle) != 0) {
+            mlc_remember_error(first_error, "MLC close failed!");
             result = -1;
+        }
         fsa_raw_handle = -1;
     }
 
-    if (lba != mlc_num_blocks || bad_blocks != 0)
+    if (lba != mlc_num_blocks || bad_blocks != 0) {
+        mlc_remember_error(first_error, "MLC data incomplete!");
         result = -1;
+    }
 
     if (logfile >= 0 && str_buffer) {
         yasnd_u64_dec(lba * mlc_block_size, value_a);
@@ -605,45 +715,86 @@ error:
 
         if (mlc_log_write(
                 fsaHandle, logfile, str_buffer
-            ) != 0)
+            ) != 0) {
+            mlc_remember_error(first_error, "Final log write failed!");
             result = -1;
+        }
 
-        if (FSA_FlushFile(fsaHandle, logfile) != 0)
+        if (FSA_FlushFile(fsaHandle, logfile) != 0) {
+            mlc_remember_error(first_error, "Log synchronization failed!");
             result = -1;
+        }
 
-        if (FSA_CloseFile(fsaHandle, logfile) != 0)
+        if (FSA_CloseFile(fsaHandle, logfile) != 0) {
+            mlc_remember_error(first_error, "Log close failed!");
             result = -1;
+        }
     }
 
     if (FSA_FlushVolume(
             fsaHandle, "/vol/storage_recovsd"
-        ) != 0)
+        ) != 0) {
+        mlc_remember_error(first_error, "SD synchronization failed!");
         result = -1;
+    }
 
     if (str_buffer)
         IOS_HeapFree(CROSS_PROCESS_HEAP_ID, str_buffer);
 
     IOS_HeapFree(CROSS_PROCESS_HEAP_ID, io_buffer);
 
-    gfx_set_font_color(
-        result == 0 ? COLOR_PRIMARY : COLOR_ERROR
-    );
+    if (progress_active) {
+        if (yasnd_dump_progress_state(
+                &progress_ctx,
+                lba * mlc_block_size,
+                read_errors2, bad_blocks,
+                result == 0
+                    ? YASND_UI_SUCCESS
+                    : YASND_UI_FAILED
+            ) != 0) {
+            mlc_remember_error(first_error, "Final progress state failed!");
+            result = -1;
+            yasnd_progress_ui_set_state(YASND_UI_FAILED);
+        }
 
-    yasnd_u64_dec_pad(lba * mlc_block_size, 11, value_a);
-    yasnd_u64_dec_pad(mlc_size, 11, value_b);
+        yasnd_progress_ui_clear_messages();
 
-    gfx_printf(
-        20, y_offset, GfxPrintFlag_ClearBG,
-        "MLC: %s / %s bytes",
-        value_a, value_b
-    );
+        if (result == 0) {
+            yasnd_progress_ui_set_message(
+                "All part sizes checked. Files synchronized.",
+                COLOR_PRIMARY
+            );
+        } else {
+            yasnd_progress_ui_set_message(
+                first_error[0]
+                    ? first_error
+                    : "Unknown backup error!",
+                COLOR_ERROR
+            );
+        }
+    } else if (result == 0) {
+        gfx_set_font_color(COLOR_SUCCESS);
+        gfx_print(
+            20, y_offset, GfxPrintFlag_ClearBG,
+            "MLC DUMP COMPLETE"
+        );
+    } else {
+        gfx_set_font_color(COLOR_ERROR);
 
-    gfx_print(
-        20, y_offset + 20, GfxPrintFlag_ClearBG,
-        result == 0
-            ? "MLC DUMP COMPLETE"
-            : "MLC DUMP FAILED - DO NOT RESTORE"
-    );
+        gfx_print(
+            20, y_offset, 0,
+            first_error[0]
+                ? first_error
+                : "MLC backup initialization failed!"
+        );
+
+        gfx_print(
+            20, y_offset + 20, 0,
+            "MLC DUMP FAILED - DO NOT RESTORE"
+        );
+    }
+
+    gfx_set_font_color(COLOR_PRIMARY);
 
     SMC_SetNotificationLED(
         result == 0 ? NOTIF_LED_BLUE : NOTIF_LED_RED
@@ -976,7 +1127,10 @@ static int dump_check_free_space(
     return 0;
 }
 
-int dump_mlc_only(int fsaHandle){
+int dump_mlc_only(int fsaHandle, int *progress_started){
+    if (progress_started)
+        *progress_started = 0;
+
     int res = dump_check_existing_files(fsaHandle, 30);
 
     if (res != 0)
@@ -999,7 +1153,7 @@ int dump_mlc_only(int fsaHandle){
     if (res != 0)
         return res;
 
-    return mlc_dump(fsaHandle, 90);
+    return mlc_dump(fsaHandle, 90, progress_started);
 }
 
 int dump_nand_complete(int fsaHandle){
@@ -1033,7 +1187,7 @@ int dump_nand_complete(int fsaHandle){
     if (res != 0)
         return res;
 
-    res = mlc_dump(fsaHandle, 125);
+    res = mlc_dump(fsaHandle, 125, NULL);
 
     if (res != 0)
         return res;

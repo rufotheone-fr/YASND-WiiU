@@ -57,3 +57,38 @@ void yasnd_u64_hex(uint64_t value,
 
     out[length] = 0;
 }
+
+void yasnd_duration(
+    uint64_t seconds,
+    char out[YASND_DURATION_SIZE]
+)
+{
+    uint64_t hours = seconds / 3600ULL;
+
+    unsigned int minutes =
+        (unsigned int)((seconds / 60ULL) % 60ULL);
+
+    unsigned int secs =
+        (unsigned int)(seconds % 60ULL);
+
+    char hours_text[YASND_U64_DEC_SIZE];
+
+    yasnd_u64_dec_pad(hours, 2, hours_text);
+
+    unsigned int i = 0;
+
+    while (hours_text[i]) {
+        out[i] = hours_text[i];
+        i++;
+    }
+
+    out[i++] = ':';
+    out[i++] = (char)('0' + minutes / 10U);
+    out[i++] = (char)('0' + minutes % 10U);
+
+    out[i++] = ':';
+    out[i++] = (char)('0' + secs / 10U);
+    out[i++] = (char)('0' + secs % 10U);
+
+    out[i] = 0;
+}

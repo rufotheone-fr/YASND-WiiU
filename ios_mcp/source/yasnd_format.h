@@ -17,4 +17,12 @@ void yasnd_u64_hex(uint64_t value,
                    unsigned int width,
                    char out[YASND_U64_HEX_SIZE]);
 
+
+#define YASND_DURATION_SIZE 27
+
+void yasnd_duration(
+    uint64_t seconds,
+    char out[YASND_DURATION_SIZE]
+);
+
 #endif

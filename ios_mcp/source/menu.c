@@ -28,8 +28,11 @@
 #include "mcp_misc.h"
 #include "mdinfo.h"
 #include "dumper.h"
+#include "yasnd_progress_ui.h"
 #ifdef YASND_SELFTEST
 #include "yasnd_selftest.h"
+#include "yasnd_clocktest.h"
+#include "yasnd_progresstest.h"
 #endif
 
 #include <string.h>
@@ -75,6 +78,8 @@ static const Menu mainMenuOptions[] = {
     {"System Information",  {.callback = option_SystemInformation}},
 #ifdef YASND_SELFTEST
     {"Format Self-Test",    {.callback = option_FormatSelfTest}},
+    {"Clock Self-Test",     {.callback = option_ClockSelfTest}},
+    {"Progress Self-Test",  {.callback = option_ProgressSelfTest}},
 #endif
     {"Shutdown",            {.callback = option_Shutdown}},
 };
@@ -237,27 +242,80 @@ void waitButtonInput(void)
     }
 }
 
-static void dump_shutdown_only(void)
+/*
+ * Wait for a new POWER/EJECT press without drawing.
+ */
+static void dump_wait_shutdown_button(void)
 {
-    while (1) {
-        gfx_set_font_color(COLOR_PRIMARY);
+    uint8_t flag = 0;
 
+    const uint8_t mask =
+        SYSTEM_EVENT_FLAG_POWER_BUTTON |
+        SYSTEM_EVENT_FLAG_EJECT_BUTTON;
+
+    do {
+        SMC_ReadSystemEventFlag(&flag);
+        usleep(10000);
+    } while (flag & mask);
+
+    do {
+        SMC_ReadSystemEventFlag(&flag);
+        usleep(10000);
+    } while (!(flag & mask));
+}
+
+static void dump_shutdown_error(
+    int progress_started,
+    const char *operation,
+    int result
+)
+{
+    char message[101];
+
+    snprintf(
+        message, sizeof(message),
+        "%s failed: %08X - POWER/EJECT to retry",
+        operation, (unsigned int)result
+    );
+
+    if (progress_started) {
+        yasnd_progress_ui_set_state(YASND_UI_FAILED);
+
+        /*
+         * Keep the original backup message intact.
+         * Report shutdown errors on the instruction line.
+         */
+        yasnd_progress_ui_set_instruction(
+            message, COLOR_ERROR
+        );
+    } else {
+        gfx_set_font_color(COLOR_ERROR);
+        gfx_print(
+            20, 270, GfxPrintFlag_ClearBG, message
+        );
+        gfx_set_font_color(COLOR_PRIMARY);
+    }
+
+    SMC_SetNotificationLED(NOTIF_LED_RED);
+}
+
+static void dump_shutdown_only(int progress_started)
+{
+    if (progress_started) {
+        yasnd_progress_ui_set_instruction(
+            "Press POWER or EJECT to shut down.",
+            COLOR_PRIMARY
+        );
+    } else {
+        gfx_set_font_color(COLOR_PRIMARY);
         gfx_print(
             20, 240, GfxPrintFlag_ClearBG,
             "Press POWER or EJECT to shut down."
         );
+    }
 
-        uint8_t flag = 0;
-
-        do {
-            SMC_ReadSystemEventFlag(&flag);
-            usleep(10000);
-        } while (flag & (
-            SYSTEM_EVENT_FLAG_POWER_BUTTON |
-            SYSTEM_EVENT_FLAG_EJECT_BUTTON
-        ));
-
-        waitButtonInput();
+    while (1) {
+        dump_wait_shutdown_button();
 
         if (fsaHandle >= 0) {
             int res = FSA_FlushVolume(
@@ -265,12 +323,9 @@ static void dump_shutdown_only(void)
             );
 
             if (res != 0) {
-                gfx_set_font_color(COLOR_ERROR);
-                gfx_printf(
-                    20, 270, GfxPrintFlag_ClearBG,
-                    "SD flush failed: %08X - retry", res
+                dump_shutdown_error(
+                    progress_started, "SD flush", res
                 );
-                SMC_SetNotificationLED(NOTIF_LED_RED);
                 continue;
             }
 
@@ -279,17 +334,32 @@ static void dump_shutdown_only(void)
             );
 
             if (res != 0) {
-                gfx_set_font_color(COLOR_ERROR);
-                gfx_printf(
-                    20, 270, GfxPrintFlag_ClearBG,
-                    "SD unmount failed: %08X - retry", res
+                dump_shutdown_error(
+                    progress_started, "SD unmount", res
                 );
-                SMC_SetNotificationLED(NOTIF_LED_RED);
                 continue;
             }
 
-            IOS_Close(fsaHandle);
+            res = IOS_Close(fsaHandle);
             fsaHandle = -1;
+
+            if (res != 0) {
+                dump_shutdown_error(
+                    progress_started, "FSA close", res
+                );
+                /*
+                 * SD is already unmounted.
+                 * Do not reuse the uncertain handle.
+                 */
+                continue;
+            }
+        }
+
+        if (progress_started) {
+            yasnd_progress_ui_set_instruction(
+                "Shutting down. Please wait...",
+                COLOR_PRIMARY
+            );
         }
 
         IOS_Shutdown(0);
@@ -348,29 +418,35 @@ static void option_dumpMlcOnly(void){
     gfx_clear(COLOR_BACKGROUND);
     drawTopBar("YASND - MLC only");
 
-    int res = dump_mlc_only(fsaHandle);
+    int progress_started = 0;
 
-    gfx_set_font_color(
-        res == 0 ? COLOR_SUCCESS : COLOR_ERROR
+    int res = dump_mlc_only(
+        fsaHandle, &progress_started
     );
 
-    gfx_print(
-        20, 180, GfxPrintFlag_ClearBG,
-        res == 0
-            ? "MLC DUMP FINISHED - VERIFY FILES"
-            : "MLC DUMP FAILED - DO NOT RESTORE"
-    );
+    if (!progress_started) {
+        gfx_set_font_color(
+            res == 0 ? COLOR_SUCCESS : COLOR_ERROR
+        );
 
-    gfx_print(
-        20, 200, GfxPrintFlag_ClearBG,
-        "Power off before removing SD card."
-    );
+        gfx_print(
+            20, 180, GfxPrintFlag_ClearBG,
+            res == 0
+                ? "MLC DUMP FINISHED - VERIFY FILES"
+                : "MLC DUMP FAILED - DO NOT RESTORE"
+        );
+
+        gfx_print(
+            20, 200, GfxPrintFlag_ClearBG,
+            "Power off before removing SD card."
+        );
+    }
 
     SMC_SetNotificationLED(
         res == 0 ? NOTIF_LED_BLUE : NOTIF_LED_RED
     );
 
-    dump_shutdown_only();
+    dump_shutdown_only(progress_started);
 }
 
 static void option_dumpNand(void){
