@@ -98,10 +98,19 @@ int _main(void* arg)
 
     // start mcp thread
     int mcpHandle = IOS_Open("/dev/mcp", 0);
-    if (mcpHandle > 0) {
+    if (mcpHandle >= 0) {
         lolserial_printf("Starting MCP thread...\n");
-        IOS_Ioctl(mcpHandle, 100, NULL, 0, NULL, 0);
-        IOS_Close(mcpHandle);
+        int res = IOS_Ioctl(
+            mcpHandle, 100, NULL, 0, NULL, 0
+        );
+
+        if (res != 29)
+            lolserial_printf("Unexpected MCP ioctl result: %x\n", res);
+
+        res = IOS_Close(mcpHandle);
+
+        if (res != 0)
+            lolserial_printf("MCP close failed: %x\n", res);
     } else {
         lolserial_printf("Cannot open MCP: %x\n", mcpHandle);
     }

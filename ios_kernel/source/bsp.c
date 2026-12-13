@@ -17,6 +17,10 @@ static void freeIobuf(void* ptr)
 
 int bspWrite(const char* entity, uint32_t instance, const char* attribute, uint32_t size, const void* buffer)
 {
+    if (!entity || !attribute || !buffer ||
+        size == 0 || size > 0x260 - 0x48)
+        return -1;
+
     int handle = IOS_Open("/dev/bsp", 0);
     if (handle < 0) {
         return handle;
@@ -37,7 +41,11 @@ int bspWrite(const char* entity, uint32_t instance, const char* attribute, uint3
     int res = IOS_Ioctl(handle, 6, buf, 0x48 + size, NULL, 0);
 
     freeIobuf(buf);
-    IOS_Close(handle);
+
+    int close_result = IOS_Close(handle);
+
+    if (res >= 0 && close_result != 0)
+        return -1;
 
     return res;
 }

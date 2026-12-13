@@ -17,6 +17,9 @@ static void freeIoBuf(void* ptr)
 
 int MCP_GetSysProdSettings(int handle, MCPSysProdSettings* out_sysProdSettings)
 {
+    if (handle < 0 || !out_sysProdSettings)
+        return -1;
+
     uint8_t* buf = allocIoBuf(sizeof(IOSVec_t) + sizeof(*out_sysProdSettings));
     if (!buf) return -1;
 

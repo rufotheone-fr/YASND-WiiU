@@ -46,6 +46,7 @@ static void option_Shutdown(void);
 extern int ppcHeartBeatThreadId;
 
 int fsaHandle = -1;
+static int sdMounted = 0;
 
 static const Menu mainMenuOptions[] = {
     {"Dump MLC only",       {.callback = option_dumpMlcOnly}},
@@ -125,6 +126,45 @@ static void drawMenuItem(const Menu* menuItem, int selected, uint32_t flags, uin
  * @param y
  * @return Selected menu entry index
  */
+#define YASND_BUTTON_MASK \
+    (SYSTEM_EVENT_FLAG_POWER_BUTTON | \
+     SYSTEM_EVENT_FLAG_EJECT_BUTTON)
+
+static uint8_t read_valid_buttons(void)
+{
+    while (1) {
+        uint8_t flag = 0;
+        int res = SMC_ReadSystemEventFlag(&flag);
+
+        usleep(10000);
+
+        if (res == 0)
+            return flag & YASND_BUTTON_MASK;
+    }
+}
+
+static void wait_buttons_released(void)
+{
+    while (read_valid_buttons() != 0) {
+    }
+}
+
+static void wait_new_button_press(void)
+{
+    wait_buttons_released();
+
+    while (1) {
+        uint8_t flag = read_valid_buttons();
+
+        if (flag == SYSTEM_EVENT_FLAG_POWER_BUTTON ||
+            flag == SYSTEM_EVENT_FLAG_EJECT_BUTTON)
+            return;
+
+        if (flag != 0)
+            wait_buttons_released();
+    }
+}
+
 int drawMenu(const char* title, const Menu* menu, size_t count,
         int selected, uint32_t flags, uint32_t x, uint32_t y)
 {
@@ -153,11 +193,21 @@ int drawMenu(const char* title, const Menu* menu, size_t count,
         gfx_print(xpos, ypos, GfxPrintFlag_Underline, "https://github.com/GaryOderNichts/recovery_menu");
     }
 
+    wait_buttons_released();
+
     uint8_t cur_flag = 0;
-    uint8_t flag = 0;
     while (1) {
-        SMC_ReadSystemEventFlag(&flag);
-        if (cur_flag != flag) {
+        uint8_t flag = read_valid_buttons();
+
+        if (flag != 0 &&
+            flag != SYSTEM_EVENT_FLAG_POWER_BUTTON &&
+            flag != SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
+            wait_buttons_released();
+            cur_flag = 0;
+            continue;
+        }
+
+        if (cur_flag == 0 && flag != 0) {
             if (flag & SYSTEM_EVENT_FLAG_EJECT_BUTTON) {
                 prev_selected = selected;
                 selected++;
@@ -167,8 +217,9 @@ int drawMenu(const char* title, const Menu* menu, size_t count,
             } else if (flag & SYSTEM_EVENT_FLAG_POWER_BUTTON) {
                 return selected;
             }
-            cur_flag = flag;
         }
+
+        cur_flag = flag;
 
         if (redraw) {
             if (prev_selected != selected) {
@@ -203,19 +254,7 @@ void waitButtonInput(void)
         COLOR_BACKGROUND);
     gfx_print(16, SCREEN_HEIGHT - CHAR_SIZE_DRC_Y - 4, 0, "Press EJECT or POWER to proceed...");
 
-    uint8_t cur_flag = 0;
-    uint8_t flag = 0;
-
-    while (1) {
-        SMC_ReadSystemEventFlag(&flag);
-        if (cur_flag != flag) {
-            if ((flag & SYSTEM_EVENT_FLAG_EJECT_BUTTON) || (flag & SYSTEM_EVENT_FLAG_POWER_BUTTON)) {
-                return;
-            }
-
-            cur_flag = flag;
-        }
-    }
+    wait_new_button_press();
 }
 
 /*
@@ -223,21 +262,7 @@ void waitButtonInput(void)
  */
 static void dump_wait_shutdown_button(void)
 {
-    uint8_t flag = 0;
-
-    const uint8_t mask =
-        SYSTEM_EVENT_FLAG_POWER_BUTTON |
-        SYSTEM_EVENT_FLAG_EJECT_BUTTON;
-
-    do {
-        SMC_ReadSystemEventFlag(&flag);
-        usleep(10000);
-    } while (flag & mask);
-
-    do {
-        SMC_ReadSystemEventFlag(&flag);
-        usleep(10000);
-    } while (!(flag & mask));
+    wait_new_button_press();
 }
 
 static void dump_shutdown_error(
@@ -275,6 +300,64 @@ static void dump_shutdown_error(
     SMC_SetNotificationLED(NOTIF_LED_RED);
 }
 
+static int shutdown_release_resources(int progress_started)
+{
+    if (sdMounted) {
+        if (fsaHandle < 0) {
+            dump_shutdown_error(
+                progress_started, "Invalid FSA handle", -1
+            );
+            return -1;
+        }
+
+        int res = FSA_FlushVolume(
+            fsaHandle, "/vol/storage_recovsd"
+        );
+
+        if (res != 0) {
+            dump_shutdown_error(
+                progress_started, "SD flush", res
+            );
+            return -1;
+        }
+
+        res = FSA_Unmount(
+            fsaHandle, "/vol/storage_recovsd", 2
+        );
+
+        if (res != 0) {
+            dump_shutdown_error(
+                progress_started, "SD unmount", res
+            );
+            return -1;
+        }
+
+        sdMounted = 0;
+    }
+
+    if (fsaHandle >= 0) {
+        int res = IOS_Close(fsaHandle);
+        fsaHandle = -1;
+
+        if (res != 0) {
+            dump_shutdown_error(
+                progress_started, "FSA close", res
+            );
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static void shutdown_console(void)
+{
+    IOS_Shutdown(0);
+
+    while (1)
+        usleep(100000);
+}
+
 static void dump_shutdown_only(int progress_started)
 {
     if (progress_started) {
@@ -293,43 +376,8 @@ static void dump_shutdown_only(int progress_started)
     while (1) {
         dump_wait_shutdown_button();
 
-        if (fsaHandle >= 0) {
-            int res = FSA_FlushVolume(
-                fsaHandle, "/vol/storage_recovsd"
-            );
-
-            if (res != 0) {
-                dump_shutdown_error(
-                    progress_started, "SD flush", res
-                );
-                continue;
-            }
-
-            res = FSA_Unmount(
-                fsaHandle, "/vol/storage_recovsd", 2
-            );
-
-            if (res != 0) {
-                dump_shutdown_error(
-                    progress_started, "SD unmount", res
-                );
-                continue;
-            }
-
-            res = IOS_Close(fsaHandle);
-            fsaHandle = -1;
-
-            if (res != 0) {
-                dump_shutdown_error(
-                    progress_started, "FSA close", res
-                );
-                /*
-                 * SD is already unmounted.
-                 * Do not reuse the uncertain handle.
-                 */
-                continue;
-            }
-        }
+        if (shutdown_release_resources(progress_started) != 0)
+            continue;
 
         if (progress_started) {
             yasnd_progress_ui_set_instruction(
@@ -338,15 +386,30 @@ static void dump_shutdown_only(int progress_started)
             );
         }
 
-        IOS_Shutdown(0);
-
-        // Never return to the main menu.
-        while (1)
-            usleep(100000);
+        shutdown_console();
     }
 }
 
+static int require_mounted_sd(void)
+{
+    if (fsaHandle >= 0 && sdMounted)
+        return 1;
+
+    gfx_clear(COLOR_BACKGROUND);
+    drawTopBar("SD card unavailable");
+    gfx_set_font_color(COLOR_ERROR);
+    gfx_print(16, 40, 0, "SD card is not mounted!");
+    gfx_print(16, 64, 0, "Backup operation blocked.");
+    gfx_print(16, 88, 0, "Shut down and check the SD card.");
+
+    waitButtonInput();
+    return 0;
+}
+
 static void option_dumpMlcOnly(void){
+    if (!require_mounted_sd())
+        return;
+
     static const Menu confirmOptions[] = {
         {"Cancel - Return to main menu", {.tid = 0}},
         {"Start MLC dump",              {.tid = 0}},
@@ -366,17 +429,6 @@ static void option_dumpMlcOnly(void){
         20, 65, 0,
         "Do not remove SD or disconnect power!"
     );
-
-    // Consume the button event used to enter this screen.
-    uint8_t flag = 0;
-
-    do {
-        SMC_ReadSystemEventFlag(&flag);
-        usleep(10000);
-    } while (flag & (
-        SYSTEM_EVENT_FLAG_POWER_BUTTON |
-        SYSTEM_EVENT_FLAG_EJECT_BUTTON
-    ));
 
     int selected = drawMenu(
         "Confirm MLC dump",
@@ -511,6 +563,9 @@ static int syslog_valid_name(const char *name, uint32_t capacity)
 
 static void option_DumpSyslogs(void)
 {
+    if (!require_mounted_sd())
+        return;
+
     gfx_clear(COLOR_BACKGROUND);
     drawTopBar("Dumping Syslogs...");
 
@@ -753,6 +808,9 @@ static int otp_write_verified(
 
 static void option_DumpOtpAndSeeprom(void)
 {
+    if (!require_mounted_sd())
+        return;
+
     gfx_clear(COLOR_BACKGROUND);
     drawTopBar("Dumping OTP + SEEPROM...");
 
@@ -917,18 +975,16 @@ int read_otp_seeprom(void *buf, int index)
 
 static void option_Shutdown(void)
 {
-    if (fsaHandle > 0) {
-        // flush mlc and slc before forcing shutdown
-        FSA_FlushVolume(fsaHandle, "/vol/storage_mlc01");
-        FSA_FlushVolume(fsaHandle, "/vol/system");
+    gfx_clear(COLOR_BACKGROUND);
+    drawTopBar("Shutting down...");
 
-        // unmount sd
-        FSA_Unmount(fsaHandle, "/vol/storage_recovsd", 2);
+    while (shutdown_release_resources(0) != 0)
+        dump_wait_shutdown_button();
 
-        IOS_Close(fsaHandle);
-    }
+    gfx_set_font_color(COLOR_PRIMARY);
+    gfx_print(20, 40, 0, "Shutting down. Please wait...");
 
-    IOS_Shutdown(0);   
+    shutdown_console();
 }
 
 int menuThread(void* arg)
@@ -967,14 +1023,22 @@ int menuThread(void* arg)
         // failed to initialize font
         // can't do anything without a font, so sleep for 5 secs and shut down
         usleep(1000 * 1000 * 5);
-        IOS_Shutdown(0);
+        shutdown_console();
     }
 
     // open fsa and mount sdcard
+    sdMounted = 0;
     fsaHandle = IOS_Open("/dev/fsa", 0);
-    if (fsaHandle > 0) {
-        int res = FSA_Mount(fsaHandle, "/dev/sdcard01", "/vol/storage_recovsd", 2, NULL, 0);
-        if (res < 0) {
+
+    if (fsaHandle >= 0) {
+        int res = FSA_Mount(
+            fsaHandle, "/dev/sdcard01",
+            "/vol/storage_recovsd", 2, NULL, 0
+        );
+
+        if (res == 0) {
+            sdMounted = 1;
+        } else {
             printf("Failed to mount SD: %x\n", res);
         }
     } else {
