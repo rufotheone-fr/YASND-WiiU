@@ -70,9 +70,6 @@ int _main(void* arg)
     // patch IOS_ReadOTP to allow read from all processes
     *(volatile uint32_t*) 0x0812037c = 0xe15c000c; // cmp r12, r12
 
-    // patch MCP_SetSysProdSettings debug mode check
-    *(volatile uint32_t*) (0x05024648 - 0x05000000 + 0x081c0000) = 0x20002000; // mov r0, #0; mov r0, #0
-
     // nop out odm log to not spam logs when stopping drive
     *(volatile uint32_t*) 0x1073880c = 0xe12fff1e; // bx lr
 

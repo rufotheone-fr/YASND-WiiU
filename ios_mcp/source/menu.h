@@ -73,13 +73,6 @@ void print_error(int index, const char *msg);
 
 void printf_error(int index, const char *format, ...);
 
-/**
- * Initialize the network configuration.
- * @param index [in/out] Starting (and ending) Y position.
- * @return 0 on success; non-zero on error.
- */
-int initNetconf(uint32_t* index);
-
 /* Region code string table */
 static const char region_tbl[7][4] = {
     "JPN", "USA", "EUR", "AUS",
@@ -105,4 +98,3 @@ int getRegionInfo(int* productArea_id, int* gameRegion);
  * @return 0 on success; non-zero on error.
  */
 int read_otp_seeprom(void *buf, int index);
-void waitButtonInput(void);

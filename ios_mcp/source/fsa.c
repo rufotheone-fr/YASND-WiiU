@@ -74,23 +74,6 @@ int FSA_FlushVolume(int fd, const char* volume_path)
     return ret;
 }
 
-int FSA_Format(int fd, const char* device, const char* format, uint32_t flags, const void* arg, uint32_t arg_len)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
-
-    strncpy((char*)&inbuf[0x04 / 4], device, 0x27F);
-    strncpy((char*)&inbuf[0x284 / 4], format, 0x8);
-    inbuf[0x28c / 4] = flags;
-    inbuf[0x290 / 4] = (uint32_t) arg;
-    inbuf[0x294 / 4] = arg_len;
-
-    int ret = IOS_Ioctl(fd, 0x69, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
 
 int FSA_MakeDir(int fd, const char* path, uint32_t flags)
 {
@@ -139,19 +122,6 @@ int FSA_ReadDir(int fd, int handle, FSDirectoryEntry* out_data)
     return ret;
 }
 
-int FSA_RewindDir(int fd, int handle)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
-
-    inbuf[1] = handle;
-
-    int ret = IOS_Ioctl(fd, 0x0C, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
 
 int FSA_CloseDir(int fd, int handle)
 {
@@ -167,19 +137,6 @@ int FSA_CloseDir(int fd, int handle)
     return ret;
 }
 
-int FSA_ChangeDir(int fd, const char* path)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
-
-    strncpy((char*)&inbuf[0x01], path, 0x27F);
-
-    int ret = IOS_Ioctl(fd, 0x05, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
 
 int FSA_OpenFile(int fd, const char* path, const char* mode, int* outHandle)
 {
@@ -198,7 +155,7 @@ int FSA_OpenFile(int fd, const char* path, const char* mode, int* outHandle)
     return ret;
 }
 
-int _FSA_ReadWriteFile(int fd, void* data, uint32_t size, uint32_t cnt, int fileHandle, uint32_t flags, int read)
+static int _FSA_ReadWriteFile(int fd, void* data, uint32_t size, uint32_t cnt, int fileHandle, uint32_t flags, int read)
 {
     uint8_t* iobuf = allocIobuf();
     uint8_t* inbuf8 = iobuf;
@@ -283,20 +240,6 @@ int FSA_CloseFile(int fd, int fileHandle)
     return ret;
 }
 
-int FSA_SetPosFile(int fd, int fileHandle, uint32_t position)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
-
-    inbuf[1] = fileHandle;
-    inbuf[2] = position;
-
-    int ret = IOS_Ioctl(fd, 0x12, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
 
 int FSA_GetStat(int fd, const char *path, FSStat* out_data)
 {
@@ -315,35 +258,7 @@ int FSA_GetStat(int fd, const char *path, FSStat* out_data)
     return ret;
 }
 
-int FSA_Remove(int fd, const char *path)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
 
-    strncpy((char*)&inbuf[0x01], path, 0x27F);
-
-    int ret = IOS_Ioctl(fd, 0x08, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
-
-int FSA_ChangeMode(int fd, const char *path, int mode)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint32_t* inbuf = (uint32_t*)iobuf;
-    uint32_t* outbuf = (uint32_t*)&iobuf[0x520];
-
-    strncpy((char*)&inbuf[0x01], path, 0x27F);
-    inbuf[0x284/4] = mode;
-    inbuf[0x288/4] = 0x777; // mask
-
-    int ret = IOS_Ioctl(fd, 0x20, inbuf, 0x520, outbuf, 0x293);
-
-    freeIobuf(iobuf);
-    return ret;
-}
 
 // type 4 :
 // 		0x08 : device size in sectors (uint64_t)
@@ -446,36 +361,6 @@ int FSA_RawRead(int fd, void* data, uint32_t size_bytes, uint32_t cnt, uint64_t 
     iovec[2].len = 0x293;
 
     int ret = IOS_Ioctlv(fd, 0x6B, 1, 2, iovec);
-
-    freeIobuf(iobuf);
-    return ret;
-}
-
-int FSA_RawWrite(int fd, void* data, uint32_t size_bytes, uint32_t cnt, uint64_t blocks_offset, int device_handle)
-{
-    uint8_t* iobuf = allocIobuf();
-    uint8_t* inbuf8 = iobuf;
-    uint8_t* outbuf8 = &iobuf[0x520];
-    IOSVec_t* iovec = (IOSVec_t*)&iobuf[0x7C0];
-    uint32_t* inbuf = (uint32_t*)inbuf8;
-    uint32_t* outbuf = (uint32_t*)outbuf8;
-
-    inbuf[0x08 / 4] = (blocks_offset >> 32);
-    inbuf[0x0C / 4] = (blocks_offset & 0xFFFFFFFF);
-    inbuf[0x10 / 4] = cnt;
-    inbuf[0x14 / 4] = size_bytes;
-    inbuf[0x18 / 4] = device_handle;
-
-    iovec[0].ptr = inbuf;
-    iovec[0].len = 0x520;
-
-    iovec[1].ptr = data;
-    iovec[1].len = size_bytes * cnt;
-
-    iovec[2].ptr = outbuf;
-    iovec[2].len = 0x293;
-
-    int ret = IOS_Ioctlv(fd, 0x6C, 2, 1, iovec);
 
     freeIobuf(iobuf);
     return ret;
