@@ -54,3 +54,34 @@ Expected result: 30,378 successful conversions.
 Some unused legacy functions remain in the source.
 These warnings will be addressed during the safety
 and source cleanup audit.
+
+## Hardened build validation
+
+The v0.02-alpha-hardened validation used:
+
+- devkitARM GCC 16.1.0 (r68).
+- GNU Make 4.4.1.
+- MSYS2 on Windows 11.
+
+Public build:
+
+    make clean
+    make -j1 YASND_SELFTEST=0
+
+Diagnostic build:
+
+    make clean
+    make -j1 YASND_SELFTEST=1
+
+Clean the build directory when switching variants.
+
+The validated public payload was 32690 bytes.
+The validated diagnostic payload was 37450 bytes.
+
+These sizes describe the tested revision and
+toolchain, not mandatory sizes for future builds.
+
+The public build excludes diagnostic menu options.
+
+See validation/hardware-validation.md for the
+complete validation results and limitations.
