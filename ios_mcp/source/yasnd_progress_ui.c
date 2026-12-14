@@ -39,7 +39,7 @@ void yasnd_progress_ui_init(void)
 {
     gfx_clear(COLOR_BACKGROUND);
 
-    drawTopBar("YASND-WiiU v0.02-alpha");
+    drawTopBar("YASND-WiiU v1.0.0");
 
     gfx_set_font_color(COLOR_SECONDARY);
 

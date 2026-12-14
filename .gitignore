@@ -7,3 +7,19 @@ build/
 *_syms.h
 
 /recovery_menu
+
+# Private console backups and local artifacts
+*.raw
+*.img
+*.bin.part*
+*.log
+*.7z
+*.zip
+*.pem
+*.key
+otp.bin
+seeprom.bin
+SHA256SUMS.txt
+/recovery_menu_dc_init
+/logs/
+/Extracted/
