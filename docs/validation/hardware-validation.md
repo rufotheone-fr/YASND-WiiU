@@ -169,3 +169,23 @@ using the hardened alpha diagnostic build.
 
 No additional full MLC dump was performed
 with this release candidate.
+
+## v1.0.0 release candidate validation
+
+Date: December 14, 2026.
+
+- Version: v1.0.0-rc1.
+- Source commit: 4bf72fc.
+- Public payload size: 32682 bytes.
+- SHA-256:
+  14e7393e6c29478b119dc2113bf047fc6caa3cfa44fa2a2325b542ee9fa3fc47
+
+All 11 final hardware checks passed, including
+the updated version title and repository URL,
+menu navigation, overwrite protection and shutdown.
+
+The complete MLC backup was previously validated
+using the hardened alpha diagnostic build.
+
+No additional full MLC dump was performed
+with this release candidate.
